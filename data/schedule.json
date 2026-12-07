@@ -1,0 +1,86 @@
+{
+  "schemaVersion": 2,
+  "timezone": "Asia/Shanghai",
+  "countdown": {
+    "id": "finals-sample",
+    "title": "期末周",
+    "subtitle": "TARGET EXAM",
+    "targetDate": "2027-01-15",
+    "targetTime": "09:00"
+  },
+  "slots": [
+    { "id": "morning", "label": "上午", "enLabel": "Morning", "startHour": 0, "endHour": 12, "range": "08:00-12:00" },
+    { "id": "lunch", "label": "午饭", "enLabel": "Lunchtime", "startHour": 12, "endHour": 14, "range": "12:00-14:00" },
+    { "id": "afternoon", "label": "下午", "enLabel": "Afternoon", "startHour": 14, "endHour": 18, "range": "14:00-18:00" },
+    { "id": "evening", "label": "晚上", "enLabel": "Evening", "startHour": 18, "endHour": 24, "range": "18:00-23:00" }
+  ],
+  "weeklyTemplate": {
+    "1": {
+      "dayType": "study",
+      "morning": [
+        { "title": "数据结构与算法（示例）", "time": "10:00-11:40", "location": "教学楼 201", "locationId": "academic-ab" }
+      ],
+      "lunch": [],
+      "afternoon": [
+        { "title": "离散数学（示例）", "time": "14:00-15:40", "location": "教学楼 305", "locationId": "academic-ab" }
+      ],
+      "evening": []
+    },
+    "2": {
+      "dayType": "study",
+      "morning": [
+        { "title": "计算机系统基础（示例）", "time": "08:00-09:40", "location": "教学楼 402", "locationId": "academic-ab" }
+      ],
+      "lunch": [],
+      "afternoon": [
+        { "title": "概率论与数理统计（示例）", "time": "14:00-15:40", "location": "教学楼 108", "locationId": "academic-ab" }
+      ],
+      "evening": []
+    },
+    "3": {
+      "dayType": "study",
+      "morning": [
+        { "title": "人工智能导论（示例）", "time": "08:00-09:40", "location": "教学楼 402", "locationId": "academic-ab" }
+      ],
+      "lunch": [],
+      "afternoon": [],
+      "evening": []
+    },
+    "4": {
+      "dayType": "study",
+      "morning": [
+        { "title": "概率论与数理统计（示例）", "time": "10:00-11:40", "location": "教学楼 108", "locationId": "academic-ab" }
+      ],
+      "lunch": [],
+      "afternoon": [
+        { "title": "计算机系统基础（示例）", "time": "14:00-15:40", "location": "教学楼 402", "locationId": "academic-ab" }
+      ],
+      "evening": []
+    },
+    "5": {
+      "dayType": "study",
+      "morning": [
+        { "title": "数据结构与算法（示例）", "time": "10:00-11:40", "location": "教学楼 201", "locationId": "academic-ab" }
+      ],
+      "lunch": [],
+      "afternoon": [
+        { "title": "体育（示例）", "time": "16:00-17:40", "location": "操场", "locationId": "stadium" }
+      ],
+      "evening": []
+    },
+    "6": {
+      "dayType": "focus",
+      "morning": [],
+      "lunch": [],
+      "afternoon": [],
+      "evening": []
+    },
+    "0": {
+      "dayType": "day_off",
+      "morning": [],
+      "lunch": [],
+      "afternoon": [],
+      "evening": []
+    }
+  }
+}

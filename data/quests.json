@@ -1,0 +1,30 @@
+{
+  "schemaVersion": 2,
+  "quests": [
+    {
+      "id": "cs61c",
+      "title": "CS61C",
+      "stat": "engineering",
+      "pointsPerStep": 2,
+      "status": "active",
+      "archivedAt": null,
+      "subtasks": [
+        { "id": "lec", "label": "Lecture", "current": 0, "target": 40, "unit": "节" },
+        { "id": "lab", "label": "Lab", "current": 0, "target": 10, "unit": "个" },
+        { "id": "proj", "label": "Project", "current": 0, "target": 4, "unit": "个" },
+        { "id": "disc", "label": "Disc", "current": 0, "target": 12, "unit": "次" }
+      ]
+    },
+    {
+      "id": "campus-run",
+      "title": "校园跑",
+      "stat": "fitness",
+      "pointsPerStep": 2,
+      "status": "active",
+      "archivedAt": null,
+      "subtasks": [
+        { "id": "run", "label": "跑步打卡", "current": 0, "target": 20, "unit": "次" }
+      ]
+    }
+  ]
+}

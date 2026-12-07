@@ -1,0 +1,1596 @@
+import { renderMapSvg } from "./map-svg.js";
+
+const STORAGE_KEY = "p5-phone-state-v4";
+const LEGACY_KEYS = ["p5-phone-state-v3"];
+
+const WEEKDAY_FULL = ["SUNDAY", "MONDAY", "TUESDAY", "WEDNESDAY", "THURSDAY", "FRIDAY", "SATURDAY"];
+const WEEKDAY_KANJI = ["日", "月", "火", "水", "木", "金", "土"];
+const SLOT_EN_DISPLAY = {
+  morning: "Morning",
+  lunch: "Lunchtime",
+  afternoon: "Afternoon",
+  evening: "Evening"
+};
+
+const STAT_META = [
+  { id: "study", label: "学业" },
+  { id: "engineering", label: "工程" },
+  { id: "fitness", label: "体能" },
+  { id: "explore", label: "探索" },
+  { id: "life", label: "生活" }
+];
+
+const DEFAULT_STATE = {
+  schemaVersion: 4,
+  stats: { study: 6, engineering: 8, fitness: 2, explore: 4, life: 4 },
+  visits: { dorm: 1, "academic-ab": 1 },
+  // User-editable map options per locationId (seeded from locations.json)
+  locationActivities: null,
+  // User-editable quests (seeded from quests.json)
+  quests: null,
+  // dayKey ("YYYY-MM-DD") -> { [slotId]: { items: [{ id, text, locationId?, locationName?, stat?, points?, done, xpGranted? }] } }
+  days: {},
+  logs: []
+};
+
+let scheduleData = null;
+let locationsData = null;
+let questsData = null;
+let appState = loadState();
+let currentView = "today";
+let viewingDateKey = "";
+let mockHourOverride = null; // optional ?hour=12 for preview/testing only
+let lastClockSignature = "";
+
+let selectedLocationId = null;
+let selectedActivityId = null;
+let pendingSlotId = null;
+let showPastSlots = false;
+let inlineAddingSlotId = null;
+
+// Map option editor state
+let isAddingLocationOpt = false;
+let isManagingLocationOpts = false;
+let newOptStat = "";
+
+// Quest subpage state
+let showArchivedQuests = false;
+let activeQuestId = null;
+let isEditingQuest = false;
+let isCreatingQuest = false;
+let deleteConfirmArmed = false;
+let editDraftStat = "engineering";
+let toastTimer = null;
+
+/* ==========================================================================
+   BEIJING TIME (Asia/Shanghai) HELPERS
+   ========================================================================== */
+function getBeijingNow() {
+  const now = new Date();
+  const parts = new Intl.DateTimeFormat("en-US", {
+    timeZone: "Asia/Shanghai",
+    year: "numeric",
+    month: "2-digit",
+    day: "2-digit",
+    hour: "2-digit",
+    minute: "2-digit",
+    hour12: false
+  }).formatToParts(now);
+
+  const map = {};
+  for (const p of parts) {
+    if (p.type !== "literal") map[p.type] = p.value;
+  }
+  const year = Number(map.year);
+  const month = Number(map.month);
+  const day = Number(map.day);
+  let hour = Number(map.hour) % 24;
+  let minute = Number(map.minute);
+
+  if (mockHourOverride !== null && !Number.isNaN(mockHourOverride)) {
+    hour = Math.max(0, Math.min(23, Math.floor(mockHourOverride)));
+    minute = 30;
+  }
+
+  const dateKey = `${year}-${String(month).padStart(2, "0")}-${String(day).padStart(2, "0")}`;
+  return { year, month, day, hour, minute, dateKey };
+}
+
+function parseDateKey(dateKey) {
+  const [y, m, d] = dateKey.split("-").map(Number);
+  return { year: y, month: m, day: d, dow: new Date(Date.UTC(y, m - 1, d, 12)).getUTCDay() };
+}
+
+function shiftDateKey(dateKey, deltaDays) {
+  const [y, m, d] = dateKey.split("-").map(Number);
+  const dt = new Date(Date.UTC(y, m - 1, d + deltaDays, 12));
+  const yy = dt.getUTCFullYear();
+  const mm = String(dt.getUTCMonth() + 1).padStart(2, "0");
+  const dd = String(dt.getUTCDate()).padStart(2, "0");
+  return `${yy}-${mm}-${dd}`;
+}
+
+function getSlotIndexByHour(hour) {
+  const slots = scheduleData?.slots || [];
+  for (let i = 0; i < slots.length; i++) {
+    const start = Number(slots[i].startHour ?? 0);
+    const end = Number(slots[i].endHour ?? 24);
+    if (hour >= start && hour < end) return i;
+  }
+  return Math.max(0, slots.length - 1);
+}
+
+function parseMinutes(hhmm) {
+  const [h, m] = String(hhmm || "00:00").split(":").map(Number);
+  return h * 60 + (m || 0);
+}
+
+/* ==========================================================================
+   STATE PERSISTENCE & MIGRATION
+   ========================================================================== */
+function loadState() {
+  try {
+    let raw = localStorage.getItem(STORAGE_KEY);
+    let fromLegacy = false;
+    if (!raw) {
+      for (const k of LEGACY_KEYS) {
+        const hit = localStorage.getItem(k);
+        if (hit) {
+          raw = hit;
+          fromLegacy = true;
+          break;
+        }
+      }
+    }
+    if (!raw) return structuredClone(DEFAULT_STATE);
+    const parsed = JSON.parse(raw);
+    return {
+      ...structuredClone(DEFAULT_STATE),
+      stats: { ...DEFAULT_STATE.stats, ...(parsed.stats || {}) },
+      visits: { ...DEFAULT_STATE.visits, ...(parsed.visits || {}) },
+      locationActivities: fromLegacy ? null : (parsed.locationActivities || null),
+      quests: Array.isArray(parsed.quests) ? parsed.quests : null,
+      days: fromLegacy ? {} : (parsed.days || {}),
+      logs: Array.isArray(parsed.logs) ? parsed.logs : []
+    };
+  } catch {
+    return structuredClone(DEFAULT_STATE);
+  }
+}
+
+function saveState() {
+  localStorage.setItem(STORAGE_KEY, JSON.stringify(appState));
+}
+
+function showToast(text, highlight = "") {
+  const host = document.getElementById("toast");
+  host.innerHTML = `<div class="p5-toast-inner">${escapeHtml(text)}${highlight ? `<strong>${escapeHtml(highlight)}</strong>` : ""}</div>`;
+  host.classList.add("is-show");
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => host.classList.remove("is-show"), 2000);
+}
+
+function escapeHtml(str) {
+  return String(str).replace(/[&<>"']/g, (c) => ({
+    "&": "&amp;",
+    "<": "&lt;",
+    ">": "&gt;",
+    '"': "&quot;",
+    "'": "&#39;"
+  }[c]));
+}
+
+function getSlotItems(dateKey, slotId) {
+  if (!appState.days[dateKey]) appState.days[dateKey] = {};
+  if (!appState.days[dateKey][slotId] || !Array.isArray(appState.days[dateKey][slotId].items)) {
+    appState.days[dateKey][slotId] = { items: [] };
+  }
+  return appState.days[dateKey][slotId].items;
+}
+
+function ensureLocationActivities() {
+  if (!appState.locationActivities || typeof appState.locationActivities !== "object") {
+    appState.locationActivities = {};
+  }
+  for (const loc of locationsData.locations) {
+    if (!Array.isArray(appState.locationActivities[loc.id])) {
+      appState.locationActivities[loc.id] = structuredClone(loc.activities || []);
+    }
+  }
+  return appState.locationActivities;
+}
+
+function getLocationActivities(locId) {
+  const map = ensureLocationActivities();
+  if (!Array.isArray(map[locId])) map[locId] = [];
+  return map[locId];
+}
+
+function getCourseTimingState(course, dateKey, bjNow) {
+  if (dateKey < bjNow.dateKey) return "passed";
+  if (dateKey > bjNow.dateKey) return "upcoming";
+
+  const nowMin = bjNow.hour * 60 + bjNow.minute;
+  const [startStr, endStr] = String(course.time || "").split("-");
+  const startMin = parseMinutes(startStr);
+  const endMin = parseMinutes(endStr || startStr);
+
+  if (nowMin >= endMin) return "passed";
+  if (nowMin >= startMin && nowMin < endMin) return "ongoing";
+  return "upcoming";
+}
+
+function buildGoogleCalendarUrl({ title, dateKey, slotId, location }) {
+  const slotTimes = {
+    morning: ["090000", "113000"],
+    lunch: ["120000", "133000"],
+    afternoon: ["143000", "173000"],
+    evening: ["190000", "210000"]
+  };
+  const [startT, endT] = slotTimes[slotId] || ["140000", "160000"];
+  const ymd = dateKey.replace(/-/g, "");
+  const params = new URLSearchParams({
+    action: "TEMPLATE",
+    text: title,
+    dates: `${ymd}T${startT}/${ymd}T${endT}`,
+    details: "由 P5 Phone 安排"
+  });
+  if (location) params.set("location", location);
+  return `https://calendar.google.com/calendar/render?${params.toString()}`;
+}
+
+function buildBaiduMapUrl(query) {
+  if (!query) return "";
+  return `https://map.baidu.com/mobile/webapp/search/search/qt=s&wd=${encodeURIComponent(query)}/vt=map`;
+}
+
+/* ==========================================================================
+   P5 TOP-LEFT PAPER-CUT HUD COLLAGE
+   ========================================================================== */
+function renderP5HudCollage(dateKey, slotId) {
+  const host = document.getElementById("p5-hud-collage");
+  const { month, day, dow } = parseDateKey(dateKey);
+  const monthStr = String(month);
+  const dayStr = String(day).padStart(2, "0");
+  const weekdayWord = WEEKDAY_FULL[dow];
+  const weekdayKanji = WEEKDAY_KANJI[dow];
+  const slotWord = SLOT_EN_DISPLAY[slotId] || "Evening";
+  const isTwoDigitMonth = monthStr.length > 1;
+  const monthFontSize = isTwoDigitMonth ? 52 : 66;
+  const monthX = isTwoDigitMonth ? 8 : 20;
+  const dayX = isTwoDigitMonth ? 80 : 70;
+
+  const sunCx = 226;
+  const sunCy = 42;
+  const rays = Array.from({ length: 8 }, (_, i) => {
+    const a = (i * Math.PI) / 4;
+    const x1 = sunCx + Math.cos(a) * 16;
+    const y1 = sunCy + Math.sin(a) * 16;
+    const x2 = sunCx + Math.cos(a - 0.17) * 11;
+    const y2 = sunCy + Math.sin(a - 0.17) * 11;
+    const x3 = sunCx + Math.cos(a + 0.17) * 11;
+    const y3 = sunCy + Math.sin(a + 0.17) * 11;
+    return `<polygon points="${x1.toFixed(1)},${y1.toFixed(1)} ${x2.toFixed(1)},${y2.toFixed(1)} ${x3.toFixed(1)},${y3.toFixed(1)}" fill="#0B0B0F"/>`;
+  }).join("");
+
+  const dayBadgeWidth = Math.max(106, weekdayWord.length * 14 + 34);
+
+  host.innerHTML = `
+    <svg class="p5-hud-svg" viewBox="0 0 280 180" role="img" aria-label="${monthStr}月${dayStr}日 ${weekdayWord} ${slotWord}">
+      <g transform="rotate(-10 226 42)">
+        <polygon points="198,16 256,12 252,70 194,72" fill="#FFFFFF"/>
+        <circle cx="${sunCx}" cy="${sunCy}" r="10" fill="#0B0B0F"/>
+        ${rays}
+      </g>
+
+      <g transform="rotate(-6 92 60)">
+        <text x="${monthX}" y="68" font-family="Anton, Impact, sans-serif" font-size="${monthFontSize}" font-weight="900"
+          fill="#FFFFFF" stroke="#FFFFFF" stroke-width="20" stroke-linejoin="round" paint-order="stroke fill">${monthStr}</text>
+        <polygon points="${dayX - 18},84 ${dayX + 2},18 ${dayX + 14},22 ${dayX - 6},88"
+          fill="#0B0B0F" stroke="#FFFFFF" stroke-width="10" stroke-linejoin="miter" paint-order="stroke fill"/>
+        <text x="${dayX}" y="78" font-family="Anton, Impact, sans-serif" font-size="72" font-weight="900"
+          fill="#FFFFFF" stroke="#FFFFFF" stroke-width="22" stroke-linejoin="round" paint-order="stroke fill">${dayStr}</text>
+
+        <text x="${monthX}" y="68" font-family="Anton, Impact, sans-serif" font-size="${monthFontSize}" font-weight="900"
+          fill="#0B0B0F" stroke="#0B0B0F" stroke-width="7" stroke-linejoin="round" paint-order="stroke fill">${monthStr}</text>
+        <text x="${monthX}" y="68" font-family="Anton, Impact, sans-serif" font-size="${monthFontSize}" font-weight="900"
+          fill="#0B0B0F" stroke="#FFFFFF" stroke-width="2.6" stroke-linejoin="round" paint-order="stroke fill">${monthStr}</text>
+
+        <polygon points="${dayX - 15},82 ${dayX + 2},20 ${dayX + 10},23 ${dayX - 7},85" fill="#0B0B0F"/>
+
+        <text x="${dayX}" y="78" font-family="Anton, Impact, sans-serif" font-size="72" font-weight="900"
+          fill="#FFFFFF" stroke="#0B0B0F" stroke-width="11" stroke-linejoin="round" paint-order="stroke fill">${dayStr}</text>
+      </g>
+
+      <g transform="translate(74, 88) rotate(-8)">
+        <polygon points="-8,2 ${dayBadgeWidth + 8},-4 ${dayBadgeWidth + 4},34 -10,38" fill="#FFFFFF"/>
+        <polygon points="-4,5 ${dayBadgeWidth + 4},0 ${dayBadgeWidth},31 -6,34" fill="#0B0B0F"/>
+        <text x="6" y="27" font-family="Anton, Impact, sans-serif" font-size="25" letter-spacing="0.5" fill="#E60012">${weekdayWord}</text>
+        <rect x="${dayBadgeWidth - 26}" y="4" width="23" height="23" fill="#E60012"/>
+        <text x="${dayBadgeWidth - 14.5}" y="22" text-anchor="middle" font-family="Noto Sans SC, sans-serif" font-size="16" font-weight="900" fill="#0B0B0F">${weekdayKanji}</text>
+      </g>
+
+      <g transform="translate(14, 128) rotate(-7)">
+        <polygon points="0,4 142,-2 138,36 -2,40" fill="#FFFFFF"/>
+        <text x="70" y="28" text-anchor="middle" font-family="Anton, Impact, sans-serif" font-size="26" letter-spacing="0.4" fill="#0B0B0F">${slotWord}</text>
+      </g>
+    </svg>
+  `;
+}
+
+/* ==========================================================================
+   VIEW 1: TODAY HUD (BEIJING ROLLING WINDOW + MULTI-TASK PER SLOT)
+   ========================================================================== */
+function getHighlightSlotId(dateKey, dayTemplate, bjNow) {
+  const slots = scheduleData.slots;
+  const isToday = dateKey === bjNow.dateKey;
+  const isPastDay = dateKey < bjNow.dateKey;
+  if (isPastDay) return null;
+
+  const startIdx = isToday ? getSlotIndexByHour(bjNow.hour) : 0;
+
+  // Prefer the first slot from startIdx onwards that has NO classes (or all classes passed)
+  for (let i = startIdx; i < slots.length; i++) {
+    const s = slots[i];
+    const courses = dayTemplate[s.id] || [];
+    const hasActiveClass = courses.some((c) => getCourseTimingState(c, dateKey, bjNow) !== "passed");
+    if (!hasActiveClass) return s.id;
+  }
+
+  // Fallback: stay on the current clock slot (NEVER jump backwards to morning!)
+  return slots[startIdx]?.id || null;
+}
+
+function getDefaultTargetSlotId() {
+  const bjNow = getBeijingNow();
+  const { dow } = parseDateKey(viewingDateKey);
+  const dayTemplate = scheduleData.weeklyTemplate[String(dow)] || {};
+  return pendingSlotId || getHighlightSlotId(viewingDateKey, dayTemplate, bjNow) || scheduleData.slots[scheduleData.slots.length - 1].id;
+}
+
+function renderToday() {
+  const bjNow = getBeijingNow();
+  const { dow } = parseDateKey(viewingDateKey);
+  const dayTemplate = scheduleData.weeklyTemplate[String(dow)] || { dayType: "day_off" };
+  const isToday = viewingDateKey === bjNow.dateKey;
+  const isPastDay = viewingDateKey < bjNow.dateKey;
+
+  const currentClockIdx = isToday ? getSlotIndexByHour(bjNow.hour) : 0;
+  const hudSlotId = isToday ? scheduleData.slots[currentClockIdx].id : "morning";
+  const highlightSlotId = getHighlightSlotId(viewingDateKey, dayTemplate, bjNow);
+
+  renderP5HudCollage(viewingDateKey, hudSlotId);
+
+  // Countdown (strictly by dateKey difference)
+  const [ty, tm, td] = scheduleData.countdown.targetDate.split("-").map(Number);
+  const [vy, vm, vd] = viewingDateKey.split("-").map(Number);
+  const diffDays = Math.round((Date.UTC(ty, tm - 1, td) - Date.UTC(vy, vm - 1, vd)) / 86400000);
+  document.getElementById("countdown-days").textContent = diffDays > 0 ? String(diffDays) : diffDays === 0 ? "0" : "完";
+  document.getElementById("countdown-title").textContent = scheduleData.countdown.title;
+
+  const stream = document.getElementById("slots-stream");
+  stream.innerHTML = "";
+
+  // Split slots into past vs active/upcoming (Rolling Window — past slots collapse so screen never crowds!)
+  const pastSlots = [];
+  const activeSlots = [];
+
+  scheduleData.slots.forEach((slot, idx) => {
+    if (isPastDay || (isToday && idx < currentClockIdx)) {
+      pastSlots.push(slot);
+    } else {
+      activeSlots.push(slot);
+    }
+  });
+
+  if (pastSlots.length > 0) {
+    const names = pastSlots.map((s) => s.label).join("、");
+    const toggleBtn = document.createElement("button");
+    toggleBtn.type = "button";
+    toggleBtn.className = "past-slots-toggle";
+    toggleBtn.innerHTML = `<span>已过 ${pastSlots.length} 个时段（${escapeHtml(names)}）</span><span>${showPastSlots ? "收起" : "展开"}</span>`;
+    toggleBtn.addEventListener("click", () => {
+      showPastSlots = !showPastSlots;
+      renderToday();
+    });
+    stream.appendChild(toggleBtn);
+
+    if (showPastSlots) {
+      const wrap = document.createElement("div");
+      wrap.className = "past-slots-wrap";
+      for (const slot of pastSlots) {
+        wrap.appendChild(buildPastSlotRow(slot, dayTemplate));
+      }
+      stream.appendChild(wrap);
+    }
+  }
+
+  for (const slot of activeSlots) {
+    const isHighlight = slot.id === highlightSlotId;
+    stream.appendChild(buildActiveSlotRow(slot, dayTemplate, bjNow, isHighlight));
+  }
+}
+
+function buildPastSlotRow(slot, dayTemplate) {
+  const courses = dayTemplate[slot.id] || [];
+  const items = getSlotItems(viewingDateKey, slot.id);
+  const summaryParts = [
+    ...courses.map((c) => c.title),
+    ...items.map((it) => (it.locationName ? `${it.locationName}·${it.text}` : it.text))
+  ];
+  const row = document.createElement("article");
+  row.className = "slot-row is-done";
+  row.innerHTML = `
+    <div class="slot-main-line">
+      <span class="slot-name">${escapeHtml(slot.label)}</span>
+      <span class="slot-content">${escapeHtml(summaryParts.length ? summaryParts.join(" / ") : "已过")}</span>
+    </div>
+  `;
+  return row;
+}
+
+function buildActiveSlotRow(slot, dayTemplate, bjNow, isHighlight) {
+  const courses = dayTemplate[slot.id] || [];
+  const items = getSlotItems(viewingDateKey, slot.id);
+  const hasCourses = courses.length > 0;
+  const isAddingHere = inlineAddingSlotId === slot.id;
+
+  const row = document.createElement("article");
+  row.className = `slot-row ${isHighlight ? "is-current" : hasCourses ? "is-study" : "is-upcoming"}`;
+
+  // Calendar export helper (uses first task or slot label)
+  const firstTask = items[0];
+  const calUrl = buildGoogleCalendarUrl({
+    title: firstTask ? (firstTask.locationName ? `${firstTask.locationName} - ${firstTask.text}` : firstTask.text) : `${slot.label}安排`,
+    dateKey: viewingDateKey,
+    slotId: slot.id,
+    location: firstTask?.locationName || ""
+  });
+
+  // Top label row
+  const topHtml = `
+    <div class="slot-top">
+      <span class="slot-name">${escapeHtml(slot.label)}</span>
+      ${isHighlight ? `<a class="slot-inline-link" href="${calUrl}" target="_blank" rel="noopener noreferrer">同步 Google 日历 ↗</a>` : ""}
+    </div>
+  `;
+
+  // Fixed class rows (automatic, never require manual entry or check-in)
+  let coursesHtml = "";
+  if (hasCourses) {
+    coursesHtml = `<ul class="course-list">${courses.map((c) => {
+      const st = getCourseTimingState(c, viewingDateKey, bjNow);
+      const startOnly = String(c.time || "").split("-")[0];
+      return `
+        <li class="course-item is-${st}">
+          <span class="course-time">${escapeHtml(startOnly)}</span>
+          <span class="course-title">${escapeHtml(c.title)}</span>
+          <span class="course-room">${escapeHtml(c.location || "")}</span>
+        </li>
+      `;
+    }).join("")}</ul>`;
+  }
+
+  // Custom multi-task items list
+  let itemsHtml = "";
+  if (items.length > 0) {
+    itemsHtml = `<ul class="slot-tasks">${items.map((it) => `
+      <li class="slot-task-item${it.done ? " is-done" : ""}" data-item-id="${escapeHtml(it.id)}">
+        <button type="button" class="slot-task-toggle" data-toggle-id="${escapeHtml(it.id)}">
+          <span class="slot-task-mark">${it.done ? "✓" : "○"}</span>
+          <span class="slot-task-text">${escapeHtml(it.text)}</span>
+          ${it.locationName ? `<span class="slot-task-loc">${escapeHtml(it.locationName)}</span>` : ""}
+        </button>
+        <button type="button" class="slot-task-del" data-del-id="${escapeHtml(it.id)}" aria-label="删除此项">×</button>
+      </li>
+    `).join("")}</ul>`;
+  } else if (!hasCourses) {
+    const emptyTitle = isHighlight ? (slot.id === "lunch" ? "午饭去哪吃？" : "自由行动") : (slot.id === "lunch" ? "午饭时段" : "自由时段");
+    const emptySub = isHighlight ? "从地图挑一个据点，或直接加几项安排" : "";
+    itemsHtml = `
+      <div class="slot-content">${escapeHtml(emptyTitle)}</div>
+      ${emptySub ? `<div class="slot-sub">${escapeHtml(emptySub)}</div>` : ""}
+    `;
+  }
+
+  // Inline quick-add form if open on this slot
+  const inlineFormHtml = isAddingHere ? `
+    <form class="slot-inline-add-form" data-inline-form="${slot.id}">
+      <input class="slot-inline-input" type="text" placeholder="输入一项安排，回车添加" required />
+      <button type="submit" class="slot-inline-submit">添加</button>
+      <button type="button" class="slot-inline-link" data-cancel-inline="1">取消</button>
+    </form>
+  ` : "";
+
+  // Footer controls for this slot
+  let actionsHtml = "";
+  if (isHighlight) {
+    actionsHtml = `
+      <div class="slot-actions">
+        <button type="button" class="slot-primary-trigger" data-open-map="${slot.id}">去地图选点 →</button>
+        <button type="button" class="slot-inline-link" data-start-inline="${slot.id}">+ 加一项</button>
+      </div>
+    `;
+  } else {
+    actionsHtml = `
+      <div class="slot-row-tools">
+        <button type="button" class="slot-inline-link" data-open-map="${slot.id}">地图选点 →</button>
+        <button type="button" class="slot-inline-link" data-start-inline="${slot.id}">+ 加一项</button>
+      </div>
+    `;
+  }
+
+  row.innerHTML = topHtml + coursesHtml + itemsHtml + inlineFormHtml + actionsHtml;
+
+  // Bind task toggle & delete
+  row.querySelectorAll("[data-toggle-id]").forEach((btn) => {
+    btn.addEventListener("click", () => toggleSlotItem(slot.id, btn.dataset.toggleId));
+  });
+  row.querySelectorAll("[data-del-id]").forEach((btn) => {
+    btn.addEventListener("click", () => removeSlotItem(slot.id, btn.dataset.delId));
+  });
+
+  // Bind map jump
+  const mapBtn = row.querySelector("[data-open-map]");
+  if (mapBtn) {
+    mapBtn.addEventListener("click", () => {
+      pendingSlotId = slot.id;
+      switchView("map");
+    });
+  }
+
+  // Bind inline quick-add
+  const addBtn = row.querySelector("[data-start-inline]");
+  if (addBtn) {
+    addBtn.addEventListener("click", () => {
+      inlineAddingSlotId = inlineAddingSlotId === slot.id ? null : slot.id;
+      renderToday();
+      const input = document.querySelector(`[data-inline-form="${slot.id}"] input`);
+      if (input) input.focus();
+    });
+  }
+
+  const form = row.querySelector("[data-inline-form]");
+  if (form) {
+    form.addEventListener("submit", (ev) => {
+      ev.preventDefault();
+      const val = form.querySelector("input").value.trim();
+      if (!val) return;
+      addSlotItem(slot.id, { text: val });
+      inlineAddingSlotId = null;
+      renderToday();
+    });
+    form.querySelector("[data-cancel-inline]")?.addEventListener("click", () => {
+      inlineAddingSlotId = null;
+      renderToday();
+    });
+  }
+
+  return row;
+}
+
+function addSlotItem(slotId, payload) {
+  const items = getSlotItems(viewingDateKey, slotId);
+  items.push({
+    id: `it-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 5)}`,
+    text: payload.text,
+    locationId: payload.locationId || "",
+    locationName: payload.locationName || "",
+    stat: payload.stat || "",
+    points: payload.stat ? (payload.points || 2) : 0,
+    done: false,
+    xpGranted: false
+  });
+  if (payload.locationId) {
+    appState.visits[payload.locationId] = (appState.visits[payload.locationId] || 0) + 1;
+  }
+  saveState();
+}
+
+function toggleSlotItem(slotId, itemId) {
+  const items = getSlotItems(viewingDateKey, slotId);
+  const item = items.find((i) => i.id === itemId);
+  if (!item) return;
+
+  item.done = !item.done;
+
+  // Grant optional stat XP once when checked off
+  if (item.done && item.stat && !item.xpGranted) {
+    item.xpGranted = true;
+    const pts = item.points || 2;
+    const beforeLv = xpToLevelInfo(appState.stats[item.stat] || 0).lv;
+    appState.stats[item.stat] = (appState.stats[item.stat] || 0) + pts;
+    const afterLv = xpToLevelInfo(appState.stats[item.stat]).lv;
+
+    const bjNow = getBeijingNow();
+    appState.logs.unshift({
+      date: bjNow.dateKey,
+      slotId,
+      locationName: item.locationName || scheduleData.slots.find((s) => s.id === slotId)?.label || "今日",
+      activityName: item.text,
+      stat: item.stat,
+      points: pts
+    });
+    appState.logs = appState.logs.slice(0, 40);
+
+    const statLabel = STAT_META.find((s) => s.id === item.stat)?.label || "属性";
+    if (afterLv > beforeLv) {
+      showToast(`${statLabel} 升级`, `Lv.${afterLv}`);
+    } else {
+      showToast("已完成", `${statLabel} +${pts}`);
+    }
+  } else if (item.done) {
+    showToast("已完成", item.text);
+  }
+
+  saveState();
+  renderToday();
+}
+
+function removeSlotItem(slotId, itemId) {
+  const items = getSlotItems(viewingDateKey, slotId);
+  const idx = items.findIndex((i) => i.id === itemId);
+  if (idx !== -1) {
+    items.splice(idx, 1);
+    saveState();
+    renderToday();
+  }
+}
+
+/* ==========================================================================
+   VIEW 2: FULL-BLEED MAP & USER-EDITABLE LOCATION OPTIONS
+   ========================================================================== */
+function renderMap() {
+  const campusRegion = locationsData.regions.find((r) => r.id === "campus");
+  const aroundRegion = locationsData.regions.find((r) => r.id === "around");
+  const campusUnlocked = locationsData.locations.filter((l) => l.regionId === "campus" && l.unlocked).length;
+  const aroundUnlocked = locationsData.locations.filter((l) => l.regionId === "around" && l.unlocked).length;
+
+  const campusPct = campusRegion ? Math.min(100, Math.round((campusUnlocked / campusRegion.targetCount) * 100)) : 0;
+  const aroundPct = aroundRegion ? Math.min(100, Math.round((aroundUnlocked / aroundRegion.targetCount) * 100)) : 0;
+
+  document.getElementById("explore-campus-pct").textContent = `${campusPct}%`;
+  document.getElementById("explore-around-pct").textContent = `${aroundPct}%`;
+
+  const wrap = document.getElementById("map-canvas-wrap");
+  renderMapSvg(wrap, {
+    locations: locationsData.locations,
+    selectedId: selectedLocationId,
+    onSelect: (id) => {
+      selectedLocationId = id;
+      isAddingLocationOpt = false;
+      isManagingLocationOpts = false;
+      const acts = getLocationActivities(id);
+      selectedActivityId = acts[0]?.id || null;
+      renderMap();
+    },
+    onClear: () => {
+      if (!selectedLocationId) return;
+      selectedLocationId = null;
+      selectedActivityId = null;
+      isAddingLocationOpt = false;
+      isManagingLocationOpts = false;
+      renderMap();
+    }
+  });
+
+  renderLocationSheet();
+}
+
+function renderOptStatChips() {
+  const host = document.getElementById("sheet-opt-stats");
+  host.innerHTML = "";
+  const choices = [{ id: "", label: "不挂维度" }, ...STAT_META];
+  for (const ch of choices) {
+    const btn = document.createElement("button");
+    btn.type = "button";
+    btn.className = `opt-stat-chip${ch.id === newOptStat ? " is-picked" : ""}`;
+    btn.textContent = ch.label;
+    btn.addEventListener("click", () => {
+      newOptStat = ch.id;
+      renderOptStatChips();
+    });
+    host.appendChild(btn);
+  }
+}
+
+function renderLocationSheet() {
+  const sheet = document.getElementById("location-sheet");
+  const loc = locationsData.locations.find((l) => l.id === selectedLocationId);
+
+  if (!loc) {
+    sheet.classList.remove("is-open");
+    sheet.setAttribute("aria-hidden", "true");
+    return;
+  }
+
+  const regionName = locationsData.regions.find((r) => r.id === loc.regionId)?.name || "";
+  const visitCount = appState.visits[loc.id] || 0;
+  const acts = getLocationActivities(loc.id);
+
+  document.getElementById("sheet-title").textContent = loc.name;
+  document.getElementById("sheet-meta").textContent = `${regionName} · 到访 ${visitCount} 次`;
+
+  const manageBtn = document.getElementById("btn-sheet-manage");
+  manageBtn.classList.toggle("is-hidden", acts.length === 0);
+  manageBtn.textContent = isManagingLocationOpts ? "完成" : "管理";
+  manageBtn.classList.toggle("is-active", isManagingLocationOpts);
+
+  // Inline add-option form
+  const addForm = document.getElementById("sheet-add-form");
+  addForm.classList.toggle("is-hidden", !isAddingLocationOpt);
+  if (isAddingLocationOpt) {
+    renderOptStatChips();
+  }
+
+  // Ensure valid selection
+  if (acts.length > 0 && !acts.some((a) => a.id === selectedActivityId)) {
+    selectedActivityId = acts[0].id;
+  } else if (acts.length === 0) {
+    selectedActivityId = null;
+  }
+
+  const list = document.getElementById("sheet-activities");
+  list.innerHTML = "";
+
+  if (acts.length === 0) {
+    list.innerHTML = `<li class="sheet-empty">还没有选项，点右上角「+ 加选项」写下你在这里的选择。</li>`;
+  } else {
+    for (const act of acts) {
+      const statLabel = act.stat ? (STAT_META.find((s) => s.id === act.stat)?.label || "") : "";
+      const li = document.createElement("li");
+      li.className = "sheet-act-row";
+
+      const btn = document.createElement("button");
+      btn.type = "button";
+      btn.className = `sheet-act-btn${act.id === selectedActivityId ? " is-picked" : ""}`;
+      btn.innerHTML = `
+        <span class="sheet-act-name">${escapeHtml(act.name)}</span>
+        ${statLabel ? `<span class="sheet-act-stat">${escapeHtml(statLabel)} +${act.points || 2}</span>` : ""}
+      `;
+      btn.addEventListener("click", () => {
+        selectedActivityId = act.id;
+        renderLocationSheet();
+      });
+      li.appendChild(btn);
+
+      if (isManagingLocationOpts) {
+        const del = document.createElement("button");
+        del.type = "button";
+        del.className = "sheet-act-del";
+        del.textContent = "×";
+        del.setAttribute("aria-label", `删除 ${act.name}`);
+        del.addEventListener("click", () => {
+          const idx = acts.findIndex((a) => a.id === act.id);
+          if (idx !== -1) {
+            acts.splice(idx, 1);
+            saveState();
+            renderLocationSheet();
+          }
+        });
+        li.appendChild(del);
+      }
+
+      list.appendChild(li);
+    }
+  }
+
+  // Dynamic CTA showing exact target slot (e.g. 加入「午饭」)
+  const targetSlotId = getDefaultTargetSlotId();
+  const targetSlotLabel = scheduleData.slots.find((s) => s.id === targetSlotId)?.label || "此时段";
+  const goBtn = document.getElementById("btn-go-action");
+  goBtn.textContent = acts.length > 0 ? `加入「${targetSlotLabel}」` : "先添加选项";
+  goBtn.disabled = acts.length === 0;
+
+  const navLink = document.getElementById("btn-baidu-nav");
+  if (loc.navQuery) {
+    navLink.href = buildBaiduMapUrl(loc.navQuery);
+    navLink.classList.remove("is-hidden");
+  } else {
+    navLink.classList.add("is-hidden");
+  }
+
+  sheet.classList.add("is-open");
+  sheet.setAttribute("aria-hidden", "false");
+}
+
+function commitLocationAction() {
+  const loc = locationsData.locations.find((l) => l.id === selectedLocationId);
+  if (!loc) return;
+  const acts = getLocationActivities(loc.id);
+  const act = acts.find((a) => a.id === selectedActivityId) || acts[0];
+  if (!act) return;
+
+  const targetSlotId = getDefaultTargetSlotId();
+  const targetSlotLabel = scheduleData.slots.find((s) => s.id === targetSlotId)?.label || "";
+
+  addSlotItem(targetSlotId, {
+    text: act.name,
+    locationId: loc.id,
+    locationName: loc.name,
+    stat: act.stat || "",
+    points: act.stat ? (act.points || 2) : 0
+  });
+
+  pendingSlotId = null;
+  selectedLocationId = null;
+  selectedActivityId = null;
+  isAddingLocationOpt = false;
+  isManagingLocationOpts = false;
+  switchView("today");
+  showToast(`已加入「${targetSlotLabel}」`, `${loc.name} · ${act.name}`);
+}
+
+/* ==========================================================================
+   VIEW 3: STATUS, PERMANENT LEVELS & LONG-TERM QUESTS
+   ========================================================================== */
+function xpToLevelInfo(totalXp) {
+  let lv = 1;
+  let remaining = Math.max(0, Math.floor(totalXp || 0));
+  let need = 10;
+  while (remaining >= need) {
+    remaining -= need;
+    lv += 1;
+    need = 10 + (lv - 1) * 5;
+  }
+  return { lv, into: remaining, need };
+}
+
+function getRecent14DayStats() {
+  const bjNow = getBeijingNow();
+  const cutoffKey = shiftDateKey(bjNow.dateKey, -14);
+
+  const recent = {};
+  for (const s of STAT_META) recent[s.id] = 0;
+
+  let hasAnyLog = false;
+  for (const item of appState.logs) {
+    if (item.date >= cutoffKey && item.stat && recent[item.stat] !== undefined) {
+      recent[item.stat] += Number(item.points || 1);
+      hasAnyLog = true;
+    }
+  }
+
+  if (!hasAnyLog) {
+    for (const s of STAT_META) recent[s.id] = appState.stats[s.id] || 0;
+  }
+  return recent;
+}
+
+function getQuests() {
+  if (!Array.isArray(appState.quests)) {
+    appState.quests = structuredClone(questsData?.quests || []);
+  }
+  return appState.quests;
+}
+
+function computeQuestPct(quest) {
+  const subs = quest.subtasks || [];
+  if (subs.length === 0) return 0;
+  const avg = subs.reduce((sum, s) => {
+    const t = Math.max(1, Number(s.target) || 1);
+    const c = Math.max(0, Number(s.current) || 0);
+    return sum + Math.min(1, c / t);
+  }, 0) / subs.length;
+  return Math.round(avg * 100);
+}
+
+function renderStatus() {
+  const levelInfos = STAT_META.map((s) => ({
+    ...s,
+    xp: appState.stats[s.id] || 0,
+    ...xpToLevelInfo(appState.stats[s.id] || 0)
+  }));
+  const totalLv = levelInfos.reduce((sum, item) => sum + item.lv, 0);
+  document.getElementById("status-total-level").textContent = `LV.${totalLv}`;
+
+  const recentMap = getRecent14DayStats();
+  const recentValues = STAT_META.map((s) => recentMap[s.id] || 0);
+  renderRadarSvg(recentValues);
+
+  const grid = document.getElementById("stat-levels-grid");
+  grid.innerHTML = "";
+  for (const item of levelInfos) {
+    const div = document.createElement("div");
+    div.className = "stat-level-item";
+    div.innerHTML = `
+      <span class="stat-level-name">${escapeHtml(item.label)}</span>
+      <span class="stat-level-meta">
+        <span class="stat-level-lv">Lv.${item.lv}</span>
+        <span class="stat-level-xp">${item.into}/${item.need}</span>
+      </span>
+    `;
+    grid.appendChild(div);
+  }
+
+  const allQuests = getQuests();
+  const activeQuests = allQuests.filter((q) => q.status !== "archived");
+  const archivedQuests = allQuests.filter((q) => q.status === "archived");
+
+  const archBtn = document.getElementById("btn-toggle-archived");
+  if (archivedQuests.length === 0 && !showArchivedQuests) {
+    archBtn.classList.add("is-hidden");
+  } else {
+    archBtn.classList.remove("is-hidden");
+    archBtn.textContent = showArchivedQuests ? `进行中 (${activeQuests.length})` : `已归档 ${archivedQuests.length}`;
+    archBtn.classList.toggle("is-active", showArchivedQuests);
+  }
+
+  const visibleQuests = showArchivedQuests ? archivedQuests : activeQuests;
+  const questsList = document.getElementById("quests-list");
+  questsList.innerHTML = "";
+
+  if (visibleQuests.length === 0) {
+    questsList.innerHTML = `<li class="log-empty">${showArchivedQuests ? "还没有已归档的委托。" : "还没有进行中的委托，点右上角 + 新建。"}</li>`;
+  } else {
+    for (const q of visibleQuests) {
+      const pct = computeQuestPct(q);
+      const isSingle = (q.subtasks || []).length === 1;
+      const singleSub = isSingle ? q.subtasks[0] : null;
+      const isArchived = q.status === "archived";
+
+      const rightMetric = isSingle && !isArchived
+        ? `${singleSub.current} / ${singleSub.target}<span>${escapeHtml(singleSub.unit || "")}</span>`
+        : `${pct}%`;
+
+      const subHint = isArchived
+        ? (q.archivedAt ? `${q.archivedAt} 归档` : "已归档")
+        : (!isSingle ? `${q.subtasks.length} 项细分` : "");
+
+      const li = document.createElement("li");
+      li.className = `quest-item${isArchived ? " is-archived" : ""}`;
+      li.innerHTML = `
+        <div class="quest-top">
+          <div class="quest-title-wrap">
+            <span class="quest-title">${escapeHtml(q.title)}</span>
+            ${subHint ? `<span class="quest-subcount">${escapeHtml(subHint)}</span>` : ""}
+          </div>
+          <div class="quest-right">
+            <span class="quest-count">${rightMetric}</span>
+            ${isSingle && !isArchived ? `<button type="button" class="quest-step-btn" aria-label="${escapeHtml(q.title)} 进度加一">+1</button>` : ""}
+            <span class="quest-chevron">›</span>
+          </div>
+        </div>
+        <div class="quest-track"><div class="quest-fill" style="width:${pct}%"></div></div>
+      `;
+
+      const stepBtn = li.querySelector(".quest-step-btn");
+      if (stepBtn) {
+        stepBtn.addEventListener("click", (ev) => {
+          ev.stopPropagation();
+          stepSubtask(q.id, singleSub.id, 1);
+        });
+      }
+      li.addEventListener("click", () => openQuestDetail(q.id));
+      questsList.appendChild(li);
+    }
+  }
+
+  const logEl = document.getElementById("activity-log");
+  logEl.innerHTML = "";
+  if (appState.logs.length === 0) {
+    logEl.innerHTML = `<li class="log-empty">还没有成长足迹，完成后会自动记在这里。</li>`;
+    return;
+  }
+
+  const todayKey = getBeijingNow().dateKey;
+  for (const item of appState.logs.slice(0, 4)) {
+    const statLabel = STAT_META.find((s) => s.id === item.stat)?.label || "";
+    const dateLabel = item.date === todayKey ? "今天" : item.date.slice(5);
+    const li = document.createElement("li");
+    li.className = "log-item";
+    li.innerHTML = `
+      <div>
+        <span class="log-main">${escapeHtml(item.locationName)} · ${escapeHtml(item.activityName)}</span>
+        <span class="log-sub">${escapeHtml(dateLabel)}</span>
+      </div>
+      <span class="log-gain">${escapeHtml(statLabel)} +${item.points}</span>
+    `;
+    logEl.appendChild(li);
+  }
+}
+
+/* ==========================================================================
+   SUB-VIEW: QUEST DETAIL & FRAMELESS EDITOR
+   ========================================================================== */
+function openQuestDetail(questId, startInEdit = false) {
+  activeQuestId = questId;
+  isEditingQuest = startInEdit;
+  isCreatingQuest = false;
+  deleteConfirmArmed = false;
+  switchView("quest");
+}
+
+function openNewQuestEditor() {
+  activeQuestId = null;
+  isCreatingQuest = true;
+  isEditingQuest = true;
+  deleteConfirmArmed = false;
+  switchView("quest");
+}
+
+function renderQuestRingSvg(pct, isArchived) {
+  const svg = document.getElementById("quest-ring-svg");
+  const r = 52;
+  const cx = 70;
+  const cy = 70;
+  const circ = 2 * Math.PI * r;
+  const dashOffset = circ * (1 - Math.min(100, Math.max(0, pct)) / 100);
+  const strokeColor = isArchived ? "#727280" : "#E60012";
+
+  svg.innerHTML = `
+    <circle cx="${cx}" cy="${cy}" r="${r}" fill="none" stroke="#222229" stroke-width="13"/>
+    <circle cx="${cx}" cy="${cy}" r="${r}" fill="none" stroke="${strokeColor}" stroke-width="13"
+      stroke-dasharray="${circ.toFixed(2)}" stroke-dashoffset="${dashOffset.toFixed(2)}"
+      transform="rotate(-90 ${cx} ${cy})"/>
+    <text x="${cx}" y="${cy + 12}" text-anchor="middle" font-family="Anton, Impact, sans-serif"
+      font-size="36" fill="#FFFFFF">${pct}<tspan font-size="18" fill="${strokeColor}">%</tspan></text>
+  `;
+}
+
+function renderQuestDetail() {
+  const readWrap = document.getElementById("quest-read-mode");
+  const editForm = document.getElementById("quest-edit-mode");
+  const editToggle = document.getElementById("btn-quest-edit");
+
+  if (isEditingQuest) {
+    readWrap.classList.add("is-hidden");
+    editForm.classList.remove("is-hidden");
+    editToggle.classList.add("is-hidden");
+    populateQuestEditor();
+    return;
+  }
+
+  const quest = getQuests().find((q) => q.id === activeQuestId);
+  if (!quest) {
+    switchView("status");
+    return;
+  }
+
+  readWrap.classList.remove("is-hidden");
+  editForm.classList.add("is-hidden");
+  editToggle.classList.remove("is-hidden");
+
+  const pct = computeQuestPct(quest);
+  const isArchived = quest.status === "archived";
+  const statLabel = STAT_META.find((s) => s.id === quest.stat)?.label || "工程";
+
+  renderQuestRingSvg(pct, isArchived);
+  document.getElementById("quest-detail-title").textContent = quest.title;
+  document.getElementById("quest-detail-meta").textContent = `${statLabel} · ${quest.subtasks.length} 项细分`;
+
+  const badge = document.getElementById("quest-archived-badge");
+  if (isArchived) {
+    badge.textContent = quest.archivedAt ? `已归档 · ${quest.archivedAt}` : "已归档";
+    badge.classList.remove("is-hidden");
+  } else {
+    badge.classList.add("is-hidden");
+  }
+
+  const list = document.getElementById("quest-subtasks-list");
+  list.innerHTML = "";
+  for (const sub of quest.subtasks) {
+    const subPct = Math.min(100, Math.round((sub.current / Math.max(1, sub.target)) * 100));
+    const li = document.createElement("li");
+    li.className = "subtask-row";
+    li.innerHTML = `
+      <div class="subtask-top">
+        <span class="subtask-label">${escapeHtml(sub.label)}</span>
+        <div class="subtask-controls">
+          <span class="subtask-ratio">${sub.current} / ${sub.target}<span>${escapeHtml(sub.unit || "")}</span></span>
+          ${!isArchived ? `<button type="button" class="stepper-minus" aria-label="减一">−</button><button type="button" class="quest-step-btn" aria-label="加一">+1</button>` : ""}
+        </div>
+      </div>
+      <div class="quest-track"><div class="quest-fill" style="width:${subPct}%;${isArchived ? "background:#5C5C66;" : ""}"></div></div>
+    `;
+    if (!isArchived) {
+      li.querySelector(".stepper-minus").addEventListener("click", () => stepSubtask(quest.id, sub.id, -1));
+      li.querySelector(".quest-step-btn").addEventListener("click", () => stepSubtask(quest.id, sub.id, 1));
+    }
+    list.appendChild(li);
+  }
+
+  const archiveBtn = document.getElementById("btn-quest-archive");
+  archiveBtn.textContent = isArchived ? "恢复进行中" : "归档封存";
+}
+
+function stepSubtask(questId, subId, delta) {
+  const quest = getQuests().find((q) => q.id === questId);
+  if (!quest || quest.status === "archived") return;
+  const sub = quest.subtasks.find((s) => s.id === subId);
+  if (!sub) return;
+
+  const next = Math.max(0, (Number(sub.current) || 0) + delta);
+  if (next === sub.current) return;
+  sub.current = next;
+
+  if (delta > 0) {
+    const statKey = quest.stat || "engineering";
+    const pts = quest.pointsPerStep || 2;
+    const beforeLv = xpToLevelInfo(appState.stats[statKey] || 0).lv;
+    appState.stats[statKey] = (appState.stats[statKey] || 0) + pts;
+    const afterLv = xpToLevelInfo(appState.stats[statKey]).lv;
+
+    const todayKey = getBeijingNow().dateKey;
+    const mergeKey = `${todayKey}|${quest.id}|${sub.id}`;
+    const existingLog = appState.logs.find((l) => l.mergeKey === mergeKey);
+    if (existingLog) {
+      existingLog.stepCount = (existingLog.stepCount || 1) + 1;
+      existingLog.points += pts;
+      existingLog.activityName = `${sub.label} +${existingLog.stepCount}`;
+      appState.logs = [existingLog, ...appState.logs.filter((l) => l !== existingLog)];
+    } else {
+      appState.logs.unshift({
+        mergeKey,
+        stepCount: 1,
+        date: todayKey,
+        slotId: "quest",
+        locationName: quest.title,
+        activityName: `${sub.label} +1`,
+        stat: statKey,
+        points: pts
+      });
+    }
+    appState.logs = appState.logs.slice(0, 40);
+
+    const statLabel = STAT_META.find((s) => s.id === statKey)?.label || "属性";
+    if (afterLv > beforeLv) {
+      showToast(`${statLabel} 升级`, `Lv.${afterLv}`);
+    } else {
+      showToast(`${quest.title} · ${sub.label}`, `${next}/${sub.target}`);
+    }
+  } else {
+    showToast(`${sub.label} 已调回`, `${next}/${sub.target}`);
+  }
+
+  saveState();
+  renderAll();
+}
+
+function populateQuestEditor() {
+  const existing = isCreatingQuest ? null : getQuests().find((q) => q.id === activeQuestId);
+  document.getElementById("edit-quest-title").value = existing ? existing.title : "";
+  editDraftStat = existing ? existing.stat : "engineering";
+
+  renderStatPicker();
+
+  const container = document.getElementById("edit-subtasks-container");
+  container.innerHTML = "";
+  const subs = existing?.subtasks?.length
+    ? existing.subtasks
+    : [{ id: `sub-${Date.now()}`, label: "Lecture", current: 0, target: 20, unit: "节" }];
+  for (const s of subs) {
+    container.appendChild(createSubtaskEditRow(s));
+  }
+
+  const delBtn = document.getElementById("btn-quest-delete");
+  delBtn.classList.toggle("is-hidden", isCreatingQuest);
+  delBtn.textContent = deleteConfirmArmed ? "确认删除？" : "删除委托";
+  delBtn.classList.toggle("is-confirming", deleteConfirmArmed);
+}
+
+function renderStatPicker() {
+  const row = document.getElementById("edit-quest-stats");
+  row.innerHTML = "";
+  for (const s of STAT_META) {
+    const btn = document.createElement("button");
+    btn.type = "button";
+    btn.className = `stat-pick-btn${s.id === editDraftStat ? " is-picked" : ""}`;
+    btn.textContent = s.label;
+    btn.addEventListener("click", () => {
+      editDraftStat = s.id;
+      renderStatPicker();
+    });
+    row.appendChild(btn);
+  }
+}
+
+function createSubtaskEditRow(sub = { label: "", current: 0, target: 10, unit: "节" }) {
+  const div = document.createElement("div");
+  div.className = "edit-subtask-row";
+  div.dataset.subId = sub.id || `sub-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
+  div.innerHTML = `
+    <input class="line-input" data-field="label" type="text" placeholder="子项名" value="${escapeHtml(sub.label || "")}" required />
+    <input class="line-input" data-field="current" type="number" min="0" placeholder="当前" value="${Number(sub.current) || 0}" required />
+    <input class="line-input" data-field="target" type="number" min="1" placeholder="目标" value="${Number(sub.target) || 10}" required />
+    <input class="line-input" data-field="unit" type="text" placeholder="单位" value="${escapeHtml(sub.unit || "")}" />
+    <button type="button" class="edit-subtask-remove" aria-label="删除子项">×</button>
+  `;
+  div.querySelector(".edit-subtask-remove").addEventListener("click", () => {
+    const parent = div.parentElement;
+    if (parent && parent.children.length > 1) {
+      div.remove();
+    } else {
+      showToast("至少保留 1 条子进度");
+    }
+  });
+  return div;
+}
+
+function saveQuestEditor(ev) {
+  ev.preventDefault();
+  const title = document.getElementById("edit-quest-title").value.trim();
+  if (!title) return;
+
+  const rows = [...document.querySelectorAll("#edit-subtasks-container .edit-subtask-row")];
+  const subtasks = rows
+    .map((row) => ({
+      id: row.dataset.subId,
+      label: row.querySelector('[data-field="label"]').value.trim() || "进度",
+      current: Math.max(0, Number(row.querySelector('[data-field="current"]').value) || 0),
+      target: Math.max(1, Number(row.querySelector('[data-field="target"]').value) || 1),
+      unit: row.querySelector('[data-field="unit"]').value.trim()
+    }))
+    .filter((s) => s.label);
+
+  if (subtasks.length === 0) return;
+
+  const quests = getQuests();
+  if (isCreatingQuest) {
+    const newId = `q-${Date.now().toString(36)}`;
+    quests.unshift({
+      id: newId,
+      title,
+      stat: editDraftStat,
+      pointsPerStep: 2,
+      status: "active",
+      archivedAt: null,
+      subtasks
+    });
+    activeQuestId = newId;
+    showArchivedQuests = false;
+    showToast("已新建委托", title);
+  } else {
+    const q = quests.find((item) => item.id === activeQuestId);
+    if (q) {
+      q.title = title;
+      q.stat = editDraftStat;
+      q.subtasks = subtasks;
+      showToast("委托已更新", title);
+    }
+  }
+
+  isCreatingQuest = false;
+  isEditingQuest = false;
+  saveState();
+  renderQuestDetail();
+}
+
+function toggleArchiveActiveQuest() {
+  const quest = getQuests().find((q) => q.id === activeQuestId);
+  if (!quest) return;
+  if (quest.status === "archived") {
+    quest.status = "active";
+    quest.archivedAt = null;
+    showToast("已恢复进行中", quest.title);
+  } else {
+    quest.status = "archived";
+    quest.archivedAt = getBeijingNow().dateKey;
+    showToast("已归档封存", `${computeQuestPct(quest)}%`);
+  }
+  deleteConfirmArmed = false;
+  saveState();
+  renderQuestDetail();
+}
+
+function deleteActiveQuest() {
+  if (!deleteConfirmArmed) {
+    deleteConfirmArmed = true;
+    const delBtn = document.getElementById("btn-quest-delete");
+    delBtn.textContent = "确认删除？";
+    delBtn.classList.add("is-confirming");
+    return;
+  }
+  const quests = getQuests();
+  const idx = quests.findIndex((q) => q.id === activeQuestId);
+  if (idx !== -1) {
+    const [removed] = quests.splice(idx, 1);
+    saveState();
+    showToast("已删除委托", removed.title);
+  }
+  deleteConfirmArmed = false;
+  isEditingQuest = false;
+  activeQuestId = null;
+  switchView("status");
+}
+
+function renderRadarSvg(values) {
+  const svg = document.getElementById("status-radar");
+  svg.innerHTML = "";
+
+  const cx = 150;
+  const cy = 124;
+  const maxR = 78;
+  const maxVal = Math.max(8, ...values);
+  const count = STAT_META.length;
+
+  const pointAt = (idx, radius) => {
+    const angle = (-Math.PI / 2) + (idx * 2 * Math.PI) / count;
+    return [cx + Math.cos(angle) * radius, cy + Math.sin(angle) * radius];
+  };
+
+  for (const ratio of [0.35, 0.7, 1]) {
+    const pts = STAT_META.map((_, i) => pointAt(i, maxR * ratio).join(",")).join(" ");
+    const poly = document.createElementNS("http://www.w3.org/2000/svg", "polygon");
+    poly.setAttribute("points", pts);
+    poly.setAttribute("fill", "none");
+    poly.setAttribute("stroke", ratio === 1 ? "#3F3F48" : "#222229");
+    poly.setAttribute("stroke-width", ratio === 1 ? "1.6" : "1");
+    svg.appendChild(poly);
+  }
+
+  for (let i = 0; i < count; i++) {
+    const [x2, y2] = pointAt(i, maxR);
+    const line = document.createElementNS("http://www.w3.org/2000/svg", "line");
+    line.setAttribute("x1", cx);
+    line.setAttribute("y1", cy);
+    line.setAttribute("x2", x2);
+    line.setAttribute("y2", y2);
+    line.setAttribute("stroke", "#25252C");
+    line.setAttribute("stroke-width", "1");
+    svg.appendChild(line);
+  }
+
+  const dataPts = values
+    .map((v, i) => pointAt(i, (0.28 + 0.72 * (v / maxVal)) * maxR).join(","))
+    .join(" ");
+  const dataPoly = document.createElementNS("http://www.w3.org/2000/svg", "polygon");
+  dataPoly.setAttribute("points", dataPts);
+  dataPoly.setAttribute("fill", "#E60012");
+  dataPoly.setAttribute("fill-opacity", "0.9");
+  svg.appendChild(dataPoly);
+
+  STAT_META.forEach((stat, i) => {
+    const [lx, ly] = pointAt(i, maxR + 22);
+    const txt = document.createElementNS("http://www.w3.org/2000/svg", "text");
+    txt.setAttribute("x", lx);
+    txt.setAttribute("y", ly + 4);
+    txt.setAttribute("text-anchor", "middle");
+    txt.setAttribute("fill", "#FFFFFF");
+    txt.setAttribute("font-size", "14");
+    txt.setAttribute("font-weight", "900");
+    txt.textContent = stat.label;
+    svg.appendChild(txt);
+  });
+}
+
+/* ==========================================================================
+   NAVIGATION, CLOCK SYNC & EVENTS
+   ========================================================================== */
+function switchView(viewName) {
+  currentView = viewName;
+  document.querySelectorAll(".view").forEach((el) => {
+    el.classList.toggle("is-active", el.id === `view-${viewName}`);
+  });
+  const navTarget = viewName === "quest" ? "status" : viewName;
+  document.querySelectorAll(".nav-item").forEach((btn) => {
+    btn.classList.toggle("is-active", btn.dataset.view === navTarget);
+  });
+  renderAll();
+}
+
+function renderAll() {
+  if (!scheduleData || !locationsData || !questsData) return;
+  renderToday();
+  if (currentView === "map") renderMap();
+  if (currentView === "status") renderStatus();
+  if (currentView === "quest") renderQuestDetail();
+}
+
+function checkBeijingClockTick() {
+  if (!scheduleData) return;
+  const bjNow = getBeijingNow();
+  const sig = `${bjNow.dateKey}-${getSlotIndexByHour(bjNow.hour)}`;
+  if (sig !== lastClockSignature) {
+    // If user was viewing the previous "today", automatically roll forward to new Beijing day
+    if (lastClockSignature && viewingDateKey === lastClockSignature.slice(0, 10)) {
+      viewingDateKey = bjNow.dateKey;
+    }
+    lastClockSignature = sig;
+    renderAll();
+  }
+}
+
+function bindEvents() {
+  document.querySelectorAll(".nav-item").forEach((btn) => {
+    btn.addEventListener("click", () => switchView(btn.dataset.view));
+  });
+
+  document.getElementById("btn-prev-day").addEventListener("click", () => {
+    viewingDateKey = shiftDateKey(viewingDateKey, -1);
+    showPastSlots = false;
+    inlineAddingSlotId = null;
+    renderToday();
+  });
+  document.getElementById("btn-next-day").addEventListener("click", () => {
+    viewingDateKey = shiftDateKey(viewingDateKey, 1);
+    showPastSlots = false;
+    inlineAddingSlotId = null;
+    renderToday();
+  });
+  document.getElementById("btn-reset-day").addEventListener("click", () => {
+    viewingDateKey = getBeijingNow().dateKey;
+    showPastSlots = false;
+    inlineAddingSlotId = null;
+    renderToday();
+  });
+
+  // Map option editor & commit
+  document.getElementById("btn-go-action").addEventListener("click", commitLocationAction);
+
+  document.getElementById("btn-sheet-add-opt").addEventListener("click", () => {
+    isAddingLocationOpt = !isAddingLocationOpt;
+    newOptStat = "";
+    renderLocationSheet();
+    if (isAddingLocationOpt) {
+      document.getElementById("input-new-opt-name").focus();
+    }
+  });
+  document.getElementById("btn-cancel-add-opt").addEventListener("click", () => {
+    isAddingLocationOpt = false;
+    renderLocationSheet();
+  });
+  document.getElementById("btn-sheet-manage").addEventListener("click", () => {
+    isManagingLocationOpts = !isManagingLocationOpts;
+    renderLocationSheet();
+  });
+  document.getElementById("sheet-add-form").addEventListener("submit", (ev) => {
+    ev.preventDefault();
+    if (!selectedLocationId) return;
+    const input = document.getElementById("input-new-opt-name");
+    const name = input.value.trim();
+    if (!name) return;
+
+    const acts = getLocationActivities(selectedLocationId);
+    const newItem = {
+      id: `opt-${Date.now().toString(36)}`,
+      name,
+      stat: newOptStat,
+      points: newOptStat ? 2 : 0
+    };
+    acts.push(newItem);
+    selectedActivityId = newItem.id;
+    input.value = "";
+    newOptStat = "";
+    isAddingLocationOpt = false;
+    saveState();
+    renderLocationSheet();
+    showToast("已添加选项", name);
+  });
+
+  // Quest subpage controls
+  document.getElementById("btn-toggle-archived").addEventListener("click", () => {
+    showArchivedQuests = !showArchivedQuests;
+    renderStatus();
+  });
+  document.getElementById("btn-new-quest").addEventListener("click", openNewQuestEditor);
+  document.getElementById("btn-quest-back").addEventListener("click", () => {
+    isEditingQuest = false;
+    isCreatingQuest = false;
+    deleteConfirmArmed = false;
+    switchView("status");
+  });
+  document.getElementById("btn-quest-edit").addEventListener("click", () => {
+    isEditingQuest = true;
+    deleteConfirmArmed = false;
+    renderQuestDetail();
+  });
+  document.getElementById("btn-cancel-edit").addEventListener("click", () => {
+    if (isCreatingQuest) {
+      isCreatingQuest = false;
+      isEditingQuest = false;
+      switchView("status");
+    } else {
+      isEditingQuest = false;
+      renderQuestDetail();
+    }
+  });
+  document.getElementById("btn-add-subtask").addEventListener("click", () => {
+    document.getElementById("edit-subtasks-container").appendChild(
+      createSubtaskEditRow({ label: "", current: 0, target: 10, unit: "个" })
+    );
+  });
+  document.getElementById("quest-edit-mode").addEventListener("submit", saveQuestEditor);
+  document.getElementById("btn-quest-archive").addEventListener("click", toggleArchiveActiveQuest);
+  document.getElementById("btn-quest-delete").addEventListener("click", deleteActiveQuest);
+
+  // Backup & reset
+  document.getElementById("btn-export-json").addEventListener("click", () => {
+    const blob = new Blob([JSON.stringify(appState, null, 2)], { type: "application/json" });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = `p5-phone-backup-${getBeijingNow().dateKey}.json`;
+    a.click();
+    URL.revokeObjectURL(url);
+    showToast("已导出本地备份");
+  });
+
+  document.getElementById("input-import-json").addEventListener("change", async (ev) => {
+    const file = ev.target.files?.[0];
+    if (!file) return;
+    try {
+      const parsed = JSON.parse(await file.text());
+      appState = { ...structuredClone(DEFAULT_STATE), ...parsed };
+      saveState();
+      renderAll();
+      showToast("备份导入成功");
+    } catch {
+      showToast("备份文件格式有误");
+    }
+    ev.target.value = "";
+  });
+
+  document.getElementById("btn-reset-today").addEventListener("click", () => {
+    delete appState.days[viewingDateKey];
+    saveState();
+    renderAll();
+    showToast("已清空今日自定义安排");
+  });
+
+  document.addEventListener("visibilitychange", () => {
+    if (document.visibilityState === "visible") checkBeijingClockTick();
+  });
+  setInterval(checkBeijingClockTick, 30000);
+}
+
+function applyHashRoute() {
+  const hash = window.location.hash.replace(/^#/, "");
+  if (hash.startsWith("map")) {
+    const [, locId] = hash.split("/");
+    if (locId) {
+      selectedLocationId = locId;
+      const acts = getLocationActivities(locId);
+      selectedActivityId = acts[0]?.id || null;
+    } else {
+      selectedLocationId = null;
+      selectedActivityId = null;
+    }
+    isAddingLocationOpt = false;
+    isManagingLocationOpts = false;
+    switchView("map");
+  } else if (hash.startsWith("quest/")) {
+    const [, qId, mode] = hash.split("/");
+    activeQuestId = qId;
+    isCreatingQuest = false;
+    isEditingQuest = mode === "edit";
+    deleteConfirmArmed = false;
+    switchView("quest");
+  } else if (hash === "status") {
+    switchView("status");
+  } else {
+    switchView("today");
+  }
+}
+
+async function init() {
+  bindEvents();
+  const [schedRes, locRes, questsRes] = await Promise.all([
+    fetch("./data/schedule.json"),
+    fetch("./data/locations.json"),
+    fetch("./data/quests.json")
+  ]);
+  scheduleData = await schedRes.json();
+  locationsData = await locRes.json();
+  questsData = await questsRes.json();
+
+  const params = new URLSearchParams(window.location.search);
+  if (params.has("hour")) {
+    mockHourOverride = Number(params.get("hour"));
+  }
+  const bjNow = getBeijingNow();
+  viewingDateKey = params.get("date") && /^\d{4}-\d{2}-\d{2}$/.test(params.get("date"))
+    ? params.get("date")
+    : bjNow.dateKey;
+  lastClockSignature = `${bjNow.dateKey}-${getSlotIndexByHour(bjNow.hour)}`;
+
+  ensureLocationActivities();
+  window.addEventListener("hashchange", applyHashRoute);
+  applyHashRoute();
+
+  if ("serviceWorker" in navigator) {
+    navigator.serviceWorker.register("./sw.js").catch(() => {});
+  }
+}
+
+init();
