@@ -50,12 +50,17 @@
       <div class="map-hud-top">
         <div class="explore-stat">
           <span class="explore-name">校园</span>
-          <span id="explore-campus-pct" class="explore-pct">25%</span>
+          <span id="explore-campus-pct" class="explore-pct">50%</span>
         </div>
         <div class="explore-stat">
           <span class="explore-name">周边</span>
-          <span id="explore-around-pct" class="explore-pct">0%</span>
+          <span id="explore-around-pct" class="explore-pct">10%</span>
         </div>
+      </div>
+
+      <div class="map-hud-right">
+        <span class="map-compass" aria-hidden="true">N ↑</span>
+        <button type="button" id="btn-map-recenter" class="map-recenter-btn">回中心</button>
       </div>
 
       <div id="map-canvas-wrap" class="map-canvas-wrap">
@@ -195,6 +200,9 @@
         </div>
       </form>
     </section>
+
+    <!-- Persona 5 Floating Musical Notes Stat-Up Layer -->
+    <div id="p5-note-layer" class="p5-note-layer" aria-hidden="true"></div>
 
     <!-- Toast feedback strip (stat gain / completion) -->
     <div id="toast" class="p5-toast" role="status" aria-live="polite"></div>

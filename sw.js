@@ -1,4 +1,4 @@
-const CACHE_NAME = "p5-phone-v8";
+const CACHE_NAME = "p5-phone-v9";
 const ASSETS = [
   "./",
   "./index.html",
@@ -10,6 +10,7 @@ const ASSETS = [
   "./icon.svg",
   "./apple-touch-icon.png",
   "./icon-512.png",
+  "./assets/map-bg.jpg",
   "./data/schedule.json",
   "./data/locations.json",
   "./data/quests.json"

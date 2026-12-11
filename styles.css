@@ -617,11 +617,62 @@ a {
   color: var(--red);
 }
 
+.map-hud-right {
+  position: absolute;
+  top: calc(env(safe-area-inset-top, 12px) + 18px);
+  right: 20px;
+  z-index: 10;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: 8px;
+}
+
+.map-compass {
+  font-family: var(--font-display);
+  font-size: 16px;
+  letter-spacing: 0.08em;
+  color: var(--fg-dim);
+  pointer-events: none;
+}
+
+.map-recenter-btn {
+  font-size: 13px;
+  font-weight: 900;
+  letter-spacing: 0.06em;
+  color: var(--fg);
+  background: rgba(11, 11, 15, 0.78);
+  padding: 6px 12px;
+  clip-path: polygon(8% 0%, 100% 0%, 92% 100%, 0% 100%);
+}
+
+.map-recenter-btn:active {
+  background: var(--red);
+}
+
 .map-canvas-wrap {
   position: absolute;
   inset: 0;
   width: 100%;
   height: 100%;
+  overflow: hidden;
+  touch-action: none;
+  cursor: grab;
+}
+
+.map-canvas-wrap:active {
+  cursor: grabbing;
+}
+
+.p5-map-stage {
+  position: absolute;
+  top: 0;
+  left: 0;
+  will-change: transform;
+}
+
+.p5-map-stage.is-animating {
+  transition: transform 0.28s cubic-bezier(0.22, 1, 0.36, 1);
 }
 
 .map-canvas-wrap::after {
@@ -633,12 +684,17 @@ a {
   height: 36px;
   background: linear-gradient(to top, var(--bg), transparent);
   pointer-events: none;
+  z-index: 5;
 }
 
 .p5-map-svg {
-  width: 100%;
-  height: 100%;
+  width: 900px;
+  height: 1100px;
   display: block;
+}
+
+.map-bg-art {
+  filter: brightness(1.75) contrast(1.18) saturate(1.15);
 }
 
 /* Interactive map nodes */
@@ -1278,6 +1334,12 @@ a {
   color: var(--fg-dim);
 }
 
+.stepper-minus:disabled,
+.quest-step-btn:disabled {
+  opacity: 0.26;
+  pointer-events: none;
+}
+
 .stepper-minus:active {
   color: var(--fg);
 }
@@ -1487,6 +1549,114 @@ a {
 .plain-link-muted {
   color: var(--fg-dim);
   margin-left: auto;
+}
+
+/* ==========================================================================
+   PERSONA 5 FLOATING MUSICAL NOTES (STAT-UP ANIMATION)
+   ========================================================================== */
+.p5-note-layer {
+  position: absolute;
+  inset: 0;
+  z-index: 45;
+  pointer-events: none;
+  overflow: hidden;
+}
+
+.p5-stat-burst {
+  position: absolute;
+  left: 50%;
+  top: 42%;
+  transform: translate(-50%, -50%);
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 8px;
+  pointer-events: none;
+}
+
+.p5-notes-row {
+  display: flex;
+  align-items: flex-end;
+  gap: 10px;
+}
+
+.p5-note-glyph {
+  display: inline-block;
+  font-size: 46px;
+  font-weight: 900;
+  line-height: 1;
+  color: var(--yellow);
+  -webkit-text-stroke: 3px var(--bg);
+  paint-order: stroke fill;
+  filter: drop-shadow(4px 4px 0 var(--bg));
+  opacity: 0;
+  animation: p5NotePop 1.05s cubic-bezier(0.18, 0.9, 0.28, 1) forwards;
+  animation-delay: var(--note-delay, 0ms);
+}
+
+.p5-note-glyph:nth-child(2) {
+  font-size: 56px;
+  color: var(--fg);
+}
+
+.p5-note-glyph:nth-child(3) {
+  font-size: 48px;
+  color: var(--yellow);
+}
+
+.p5-note-tag {
+  background: var(--red);
+  color: var(--fg);
+  font-size: 16px;
+  font-weight: 900;
+  letter-spacing: 0.1em;
+  padding: 6px 20px;
+  clip-path: polygon(8% 0%, 100% 0%, 92% 100%, 0% 100%);
+  opacity: 0;
+  animation: p5TagRise 1.05s cubic-bezier(0.18, 0.9, 0.28, 1) forwards;
+}
+
+.p5-note-tag.is-levelup {
+  background: var(--yellow);
+  color: var(--bg);
+}
+
+@keyframes p5NotePop {
+  0% {
+    opacity: 0;
+    transform: translate(0, 26px) scale(0.45) rotate(-18deg);
+  }
+  22% {
+    opacity: 1;
+    transform: translate(var(--note-dx, 0px), -14px) scale(1.16) rotate(var(--note-rot, -8deg));
+  }
+  58% {
+    opacity: 1;
+    transform: translate(var(--note-dx, 0px), -34px) scale(1) rotate(var(--note-rot, -6deg));
+  }
+  100% {
+    opacity: 0;
+    transform: translate(calc(var(--note-dx, 0px) * 1.4), -66px) scale(0.92) rotate(var(--note-rot, -4deg));
+  }
+}
+
+@keyframes p5TagRise {
+  0% {
+    opacity: 0;
+    transform: translateY(14px) scale(0.85) rotate(-4deg);
+  }
+  20% {
+    opacity: 1;
+    transform: translateY(0) scale(1.04) rotate(-4deg);
+  }
+  72% {
+    opacity: 1;
+    transform: translateY(-10px) scale(1) rotate(-4deg);
+  }
+  100% {
+    opacity: 0;
+    transform: translateY(-28px) scale(0.96) rotate(-4deg);
+  }
 }
 
 /* ==========================================================================

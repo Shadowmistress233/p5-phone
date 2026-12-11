@@ -1,18 +1,34 @@
 /**
- * Persona 5 Royal inspired Full-Bleed Stylized Transit & Architectural Silhouette Map (SVG).
- * Coordinates live in a 390x760 portrait space.
- * Stations along the diagonal P5 railway spine:
- * - Dorm (114, 438) -> Academic AB (252, 286) -> Lushan South Rd (304, 152)
+ * Persona 5 Royal inspired Pannable Full-Bleed Stylized Campus & City Map (SVG + GPT Art Backdrop).
+ * World space: 900 x 1100 (North = Up, South = Down, West = Left / Yuelu Mt., East = Right / Xiang River)
+ * Real Central South University (CSU) relative layout:
+ * - Lushan South Rd (North):      (430, 195)
+ * - Dorm / Shenghua (NW):         (255, 445)
+ * - Academic A/B (South-Center):  (470, 695)
+ * - Canteen 1 (West of A/B):      (300, 765)
+ * - Stadium / Gym (East / River): (715, 610)
  */
 
 const SVG_NS = "http://www.w3.org/2000/svg";
+const WORLD_W = 900;
+const WORLD_H = 1100;
 
-// 3 strategic unexplored anchors (clean suspense, zero dot noise)
+// 3 subtle unexplored anchors in real-world surrounding zones
 const UNEXPLORED_ANCHORS = [
-  { x: 148, y: 188 }, // campus north-west
-  { x: 240, y: 524 }, // campus south
-  { x: 332, y: 536 }  // city waterfront
+  { x: 165, y: 265 }, // Yuelu Mt. / Old Campus west
+  { x: 635, y: 390 }, // North-east riverside
+  { x: 545, y: 885 }  // South new campus extension
 ];
+
+// Persistent camera state across re-renders
+const camera = {
+  x: 0,
+  y: 0,
+  initialized: false,
+  lastSelectedId: null,
+  viewportW: 390,
+  viewportH: 760
+};
 
 function el(tag, attrs = {}, children = []) {
   const node = document.createElementNS(SVG_NS, tag);
@@ -29,16 +45,28 @@ function el(tag, attrs = {}, children = []) {
   return node;
 }
 
+function clamp(v, min, max) {
+  return Math.max(min, Math.min(max, v));
+}
+
+function clampCamera(x, y, vw, vh) {
+  const minX = Math.min(0, vw - WORLD_W);
+  const minY = Math.min(0, vh - WORLD_H);
+  return {
+    x: clamp(x, minX, 0),
+    y: clamp(y, minY, 0)
+  };
+}
+
 /**
  * Bespoke P5 paper-cut architectural landmark SVG emblem for each unlocked location.
  */
 function buildLandmarkEmblem(loc, x, y, isSelected) {
   const accent = isSelected ? "#FFE600" : "#E60012";
   const g = el("g", { transform: `translate(${x}, ${y})` });
-  const kind = loc.landmark || (loc.id === "academic-ab" ? "academic" : loc.id === "dorm" ? "dorm" : "street");
+  const kind = loc.landmark || "street";
 
   if (kind === "academic") {
-    // Academic Hall / Clocktower paper-cut silhouette
     g.appendChild(el("polygon", {
       points: "-28,4 -28,-16 -14,-16 -10,-32 0,-42 10,-32 14,-16 28,-16 28,4",
       fill: "#FFFFFF",
@@ -57,7 +85,6 @@ function buildLandmarkEmblem(loc, x, y, isSelected) {
     g.appendChild(el("rect", { x: 14, y: -9, width: 6, height: 6, fill: "#FFFFFF" }));
     g.appendChild(el("rect", { x: -3, y: -11, width: 6, height: 13, fill: accent }));
   } else if (kind === "canteen") {
-    // Campus Canteen steaming ramen/rice bowl + chopsticks paper-cut silhouette
     g.appendChild(el("polygon", {
       points: "-24,-12 24,-12 18,4 -18,4",
       fill: "#FFFFFF",
@@ -65,7 +92,6 @@ function buildLandmarkEmblem(loc, x, y, isSelected) {
       "stroke-width": "7",
       "stroke-linejoin": "miter"
     }));
-    // Chopsticks silhouette backing
     g.appendChild(el("line", {
       x1: -2, y1: -14, x2: 24, y2: -32,
       stroke: "#FFFFFF", "stroke-width": "9", "stroke-linecap": "square"
@@ -74,7 +100,6 @@ function buildLandmarkEmblem(loc, x, y, isSelected) {
       x1: 6, y1: -14, x2: 28, y2: -24,
       stroke: "#FFFFFF", "stroke-width": "8", "stroke-linecap": "square"
     }));
-    // Crisp black chopsticks
     g.appendChild(el("line", {
       x1: -2, y1: -14, x2: 23, y2: -31,
       stroke: "#0B0B0F", "stroke-width": "3.2", "stroke-linecap": "square"
@@ -83,21 +108,38 @@ function buildLandmarkEmblem(loc, x, y, isSelected) {
       x1: 6, y1: -14, x2: 27, y2: -23,
       stroke: "#0B0B0F", "stroke-width": "3", "stroke-linecap": "square"
     }));
-    // Bowl body & base
     g.appendChild(el("polygon", {
       points: "-22,-11 22,-11 16,2 -16,2",
       fill: "#0B0B0F"
     }));
-    // Bold crimson/yellow bowl rim band
     g.appendChild(el("polygon", {
       points: "-21,-10 21,-10 19,-5 -19,-5",
       fill: accent
     }));
-    // Sharp comic steam slashes on left
     g.appendChild(el("polygon", { points: "-15,-18 -11,-29 -7,-29 -11,-18", fill: accent }));
     g.appendChild(el("polygon", { points: "-6,-19 -2,-32 2,-32 -2,-19", fill: "#FFFFFF" }));
+  } else if (kind === "stadium") {
+    // Athletic Stadium / Gym sweeping curved arch + track lanes paper-cut silhouette
+    g.appendChild(el("polygon", {
+      points: "-32,4 -28,-16 -14,-28 14,-28 28,-16 32,4",
+      fill: "#FFFFFF",
+      stroke: "#FFFFFF",
+      "stroke-width": "7",
+      "stroke-linejoin": "miter"
+    }));
+    g.appendChild(el("polygon", {
+      points: "-30,2 -26,-14 -12,-25 12,-25 26,-14 30,2",
+      fill: "#0B0B0F"
+    }));
+    // Crimson/yellow sweeping roof rib
+    g.appendChild(el("polygon", {
+      points: "-24,-14 -10,-23 10,-23 24,-14 18,-10 -18,-10",
+      fill: accent
+    }));
+    // Crisp white running track lane bars
+    g.appendChild(el("rect", { x: -20, y: -5, width: 40, height: 3, fill: "#FFFFFF" }));
+    g.appendChild(el("rect", { x: -14, y: 0, width: 28, height: 2.5, fill: accent }));
   } else if (kind === "street") {
-    // Bustling Commercial Street / Shopfront + Vertical Signboard silhouette (Lushan South Rd)
     g.appendChild(el("polygon", {
       points: "-28,4 -28,-22 -6,-26 -6,-18 8,-18 8,-34 26,-36 26,4",
       fill: "#FFFFFF",
@@ -109,17 +151,13 @@ function buildLandmarkEmblem(loc, x, y, isSelected) {
       points: "-26,2 -26,-20 -8,-23 -8,-16 10,-16 10,-32 24,-34 24,2",
       fill: "#0B0B0F"
     }));
-    // Striped shopfront awning bar
     g.appendChild(el("polygon", { points: "-24,-13 10,-13 12,-7 -26,-7", fill: accent }));
-    // Lit street shop windows
     g.appendChild(el("rect", { x: -20, y: -4, width: 8, height: 6, fill: "#FFFFFF" }));
     g.appendChild(el("rect", { x: -8, y: -4, width: 10, height: 6, fill: "#FFFFFF" }));
-    // Vertical urban neon signboard blade on right building
     g.appendChild(el("rect", { x: 14, y: -28, width: 6, height: 18, fill: accent }));
     g.appendChild(el("rect", { x: 15.5, y: -24, width: 3, height: 3, fill: "#0B0B0F" }));
     g.appendChild(el("rect", { x: 15.5, y: -18, width: 3, height: 3, fill: "#0B0B0F" }));
   } else {
-    // Dorm Hideout pitched-roof paper-cut silhouette
     g.appendChild(el("polygon", {
       points: "-26,4 -26,-12 -30,-12 0,-34 30,-12 26,-12 26,4",
       fill: "#FFFFFF",
@@ -140,69 +178,190 @@ function buildLandmarkEmblem(loc, x, y, isSelected) {
   return g;
 }
 
+export function resetMapCamera(container, locations) {
+  const vw = container.clientWidth || camera.viewportW || 390;
+  const vh = container.clientHeight || camera.viewportH || 760;
+  // Center around the CSU core cluster (Dorm + A/B + Canteen + Stadium)
+  const targetX = vw / 2 - 445;
+  const targetY = vh / 2 - 615;
+  const clamped = clampCamera(targetX, targetY, vw, vh);
+  camera.x = clamped.x;
+  camera.y = clamped.y;
+  camera.initialized = true;
+  const stage = container.querySelector(".p5-map-stage");
+  if (stage) {
+    stage.classList.add("is-animating");
+    stage.style.transform = `translate3d(${camera.x}px, ${camera.y}px, 0)`;
+    setTimeout(() => stage.classList.remove("is-animating"), 320);
+  }
+}
+
 export function renderMapSvg(container, { locations, selectedId, onSelect, onClear }) {
   container.innerHTML = "";
 
+  const vw = container.clientWidth || 390;
+  const vh = container.clientHeight || 760;
+  camera.viewportW = vw;
+  camera.viewportH = vh;
+
+  // Initial framing centered on CSU campus heart
+  if (!camera.initialized) {
+    const initPos = clampCamera(vw / 2 - 445, vh / 2 - 615, vw, vh);
+    camera.x = initPos.x;
+    camera.y = initPos.y;
+    camera.initialized = true;
+  }
+
+  // Smoothly focus newly selected station above the bottom sheet
+  let shouldAnimateFocus = false;
+  if (selectedId && selectedId !== camera.lastSelectedId) {
+    const loc = locations.find((l) => l.id === selectedId);
+    if (loc) {
+      const target = clampCamera(vw / 2 - loc.coords.x, vh * 0.36 - loc.coords.y, vw, vh);
+      camera.x = target.x;
+      camera.y = target.y;
+      shouldAnimateFocus = true;
+    }
+  }
+  camera.lastSelectedId = selectedId || null;
+
+  const clamped = clampCamera(camera.x, camera.y, vw, vh);
+  camera.x = clamped.x;
+  camera.y = clamped.y;
+
+  const stage = document.createElement("div");
+  stage.className = "p5-map-stage";
+  stage.style.width = `${WORLD_W}px`;
+  stage.style.height = `${WORLD_H}px`;
+  stage.style.transform = `translate3d(${camera.x}px, ${camera.y}px, 0)`;
+
   const svg = el("svg", {
     class: `p5-map-svg${selectedId ? " has-selection" : ""}`,
-    viewBox: "0 0 390 760",
-    preserveAspectRatio: "xMidYMid slice",
+    viewBox: `0 0 ${WORLD_W} ${WORLD_H}`,
+    width: WORLD_W,
+    height: WORLD_H,
     role: "img",
-    "aria-label": "校园与周边 P5 风格探索地图"
+    "aria-label": "中南大学与周边 P5 风格可拖动探索地图"
   });
 
-  // 1. Pitch-black base plane (tap blank space to close bottom sheet)
-  const bgRect = el("rect", { x: 0, y: 0, width: 390, height: 760, fill: "#0B0B0F" });
-  bgRect.addEventListener("click", () => onClear());
-  svg.appendChild(bgRect);
+  // 1. Pitch-black base + GPT-generated dark crimson P5 urban skyline/map art backdrop
+  const bgGroup = el("g", { class: "map-bg-layer" });
+  bgGroup.appendChild(el("rect", { x: 0, y: 0, width: WORLD_W, height: WORLD_H, fill: "#0B0B0F" }));
+  bgGroup.appendChild(el("image", {
+    class: "map-bg-art",
+    href: "./assets/map-bg.jpg",
+    x: 0,
+    y: 0,
+    width: WORLD_W,
+    height: WORLD_H,
+    preserveAspectRatio: "xMidYMid slice"
+  }));
+  svg.appendChild(bgGroup);
 
-  // 2. Bold layered woodblock urban & campus district silhouettes
-  const cityBackdrop = el("g", { "pointer-events": "none" }, [
-    // Outer city upper-right skyline district (Lushan South Rd territory)
-    el("polygon", { points: "188,-12 405,-12 405,232 238,176", fill: "#1A0509" }),
-    el("polygon", { points: "242,126 242,58 266,52 266,132", fill: "#28080D" }),
-    el("polygon", { points: "272,138 272,30 302,22 302,148", fill: "#20060A" }),
-    el("polygon", { points: "308,154 308,46 346,38 346,166", fill: "#2D080E" }),
-    el("polygon", { points: "352,172 352,16 392,8 392,186", fill: "#1E060A" }),
-    // Tiny lit manga window slits on distant skyline
-    el("rect", { x: 279, y: 42, width: 4, height: 3, fill: "#691923" }),
-    el("rect", { x: 288, y: 40, width: 4, height: 3, fill: "#691923" }),
-    el("rect", { x: 318, y: 58, width: 5, height: 3, fill: "#7A1D29" }),
-    el("rect", { x: 328, y: 56, width: 5, height: 3, fill: "#7A1D29" }),
-    el("rect", { x: 362, y: 34, width: 5, height: 3, fill: "#691923" }),
-    el("rect", { x: 372, y: 32, width: 5, height: 3, fill: "#691923" }),
-
-    // Central Campus fractured crimson-charcoal territory
-    el("polygon", { points: "32,190 296,168 348,466 76,542 12,366", fill: "#22060A" }),
-    el("polygon", { points: "152,228 292,216 320,378 164,398", fill: "#31090F" }),
-    el("polygon", { points: "46,396 196,376 218,528 62,550", fill: "#2B080D" }),
-    el("polyline", { points: "46,396 196,376 218,528", fill: "none", stroke: "#4B111A", "stroke-width": "1.2" }),
-    el("polyline", { points: "152,228 292,216 320,378", fill: "none", stroke: "#58131D", "stroke-width": "1.2" }),
-
-    // Lower-left urban edge block silhouette
-    el("polygon", { points: "-10,564 128,546 154,770 -10,770", fill: "#160407" }),
-    el("polygon", { points: "14,634 52,624 58,690 10,700", fill: "#24070B" }),
-    el("polygon", { points: "68,618 112,606 120,672 74,682", fill: "#1D0509" }),
-
-    // Sweeping River / Waterfront channel across lower-right
-    el("polygon", { points: "212,770 304,608 348,546 405,454 405,770", fill: "#07070A" }),
-    el("polyline", { points: "212,770 304,608 348,546 405,454", fill: "none", stroke: "#68131F", "stroke-width": "2.4" }),
-    el("polyline", { points: "228,770 316,618 358,558 405,480", fill: "none", stroke: "#2D080E", "stroke-width": "1.5" })
+  // 2. Subtle geographic orientation cues (Yuelu Mt. West / Xiang River East / Qingshui Rd divider)
+  const geoCues = el("g", { "pointer-events": "none" }, [
+    // Subtle Qingshui Rd east-west campus divider between Dorm (NW) & New Campus (South)
+    el("polyline", {
+      points: "30,560 320,552 620,534 860,510",
+      fill: "none",
+      stroke: "#FFFFFF",
+      "stroke-width": "1.6",
+      "stroke-dasharray": "6 10",
+      opacity: "0.22"
+    }),
+    // Xiang River subtle eastern waterfront silhouette line
+    el("polyline", {
+      points: "842,40 832,340 848,660 826,1060",
+      fill: "none",
+      stroke: "#6B1522",
+      "stroke-width": "3",
+      opacity: "0.7"
+    }),
+    el("text", {
+      x: 866,
+      y: 520,
+      fill: "#8A2B39",
+      "font-size": "15",
+      "font-weight": "900",
+      "letter-spacing": "0.3em",
+      "writing-mode": "tb",
+      opacity: "0.8"
+    }, ["湘江"]),
+    el("text", {
+      x: 68,
+      y: 350,
+      fill: "#6F222E",
+      "font-size": "14",
+      "font-weight": "900",
+      "letter-spacing": "0.25em",
+      "writing-mode": "tb",
+      opacity: "0.75"
+    }, ["岳麓山方向"])
   ]);
-  svg.appendChild(cityBackdrop);
+  svg.appendChild(geoCues);
 
-  // 3. Minimal secondary dark-red streets (2 clean directional feeders)
-  const secondaryRoads = el("g", {
+  // Helper: look up unlocked location coordinates by id
+  const byId = Object.fromEntries(locations.map((l) => [l.id, l.coords]));
+  const pt = (id, fx, fy) => (byId[id] ? `${byId[id].x},${byId[id].y}` : `${fx},${fy}`);
+
+  // 3. Real-world aligned Persona 5 Railway Spine & Active Campus Express Lines
+  const mainSpine = `475,-20 ${pt("lushannanlu", 450, 175)} 340,310 ${pt("dorm", 225, 430)} 345,575 ${pt("academic-ab", 465, 715)} 545,895 610,1130`;
+  const activeSpine = `${pt("lushannanlu", 450, 175)} 340,310 ${pt("dorm", 225, 430)} 345,575 ${pt("academic-ab", 465, 715)}`;
+  const canteenSpur = `${pt("academic-ab", 465, 715)} ${pt("canteen-1", 275, 775)}`;
+  const stadiumSpur = `${pt("academic-ab", 465, 715)} 595,605 ${pt("stadium", 685, 485)}`;
+  const dormToCanteenShortcut = `${pt("dorm", 225, 430)} 245,610 ${pt("canteen-1", 275, 775)}`;
+
+  const transitNetwork = el("g", {
     fill: "none",
-    stroke: "#48101A",
-    "stroke-width": "1.6",
     "stroke-linejoin": "miter",
+    "stroke-linecap": "butt",
     "pointer-events": "none"
   }, [
-    el("polyline", { points: "148,188 182,272 252,286" }),
-    el("polyline", { points: "114,438 274,422 398,392" })
+    // Subtle direct student walk path Dorm -> Canteen 1
+    el("polyline", {
+      points: dormToCanteenShortcut,
+      stroke: "#FFFFFF",
+      "stroke-width": "2.2",
+      "stroke-dasharray": "5 7",
+      opacity: "0.38"
+    }),
+    // P5 Railway sleeper ticks along main corridor
+    el("polyline", {
+      points: mainSpine,
+      stroke: "#FFFFFF",
+      "stroke-width": "10",
+      "stroke-dasharray": "2 9",
+      opacity: "0.45"
+    }),
+    // Solid white P5 railway spine
+    el("polyline", {
+      points: mainSpine,
+      stroke: "#FFFFFF",
+      "stroke-width": "3.6",
+      opacity: "0.95"
+    }),
+    // Active crimson express routes connecting all unlocked campus & city stations
+    el("polyline", { points: activeSpine, stroke: "#E60012", "stroke-width": "5.6" }),
+    el("polyline", { points: canteenSpur, stroke: "#E60012", "stroke-width": "4.8" }),
+    el("polyline", { points: stadiumSpur, stroke: "#E60012", "stroke-width": "4.8" }),
+    // Crisp white inner dash pulse along express line
+    el("polyline", {
+      points: activeSpine,
+      stroke: "#FFFFFF",
+      "stroke-width": "1.3",
+      "stroke-dasharray": "9 7",
+      opacity: "0.88"
+    }),
+    el("polyline", {
+      points: stadiumSpur,
+      stroke: "#FFFFFF",
+      "stroke-width": "1.2",
+      "stroke-dasharray": "7 6",
+      opacity: "0.78"
+    })
   ]);
-  svg.appendChild(secondaryRoads);
+
+  let dragged = false;
 
   const buildLocationNode = (loc) => {
     const { x, y } = loc.coords;
@@ -216,26 +375,26 @@ export function renderMapSvg(container, { locations, selectedId, onSelect, onCle
     });
 
     const charUnits = [...loc.name].reduce((sum, ch) => sum + (ch.charCodeAt(0) > 127 ? 1 : 0.56), 0);
-    const stripW = Math.max(82, Math.round(charUnits * 19 + 30));
-    const stripH = 35;
+    const stripW = Math.max(88, Math.round(charUnits * 19 + 30));
+    const stripH = 36;
 
-    const placeLeft = loc.labelSide ? loc.labelSide === "left" : x > 210;
+    const placeLeft = loc.labelSide ? loc.labelSide === "left" : x > 560;
     const labelX = placeLeft ? x - stripW - 18 : x + 16;
     const labelY = y - 16;
 
     // Bespoke architectural paper-cut landmark standing right above the label
-    nodeGroup.appendChild(buildLandmarkEmblem(loc, labelX + stripW / 2, labelY - 6, isSelected));
+    nodeGroup.appendChild(buildLandmarkEmblem(loc, labelX + stripW / 2, labelY - 8, isSelected));
 
-    // Bold P5 transfer station marker on the railway line
+    // Bold P5 transfer station diamond marker on the railway line
     nodeGroup.appendChild(
       el("polygon", {
-        points: `${x},${y - 11} ${x + 11},${y} ${x},${y + 11} ${x - 11},${y}`,
+        points: `${x},${y - 12} ${x + 12},${y} ${x},${y + 12} ${x - 12},${y}`,
         fill: isSelected ? "#E60012" : "#FFFFFF"
       })
     );
     nodeGroup.appendChild(
       el("polygon", {
-        points: `${x},${y - 5.5} ${x + 5.5},${y} ${x},${y + 5.5} ${x - 5.5},${y}`,
+        points: `${x},${y - 6} ${x + 6},${y} ${x},${y + 6} ${x - 6},${y}`,
         fill: "#0B0B0F"
       })
     );
@@ -243,7 +402,7 @@ export function renderMapSvg(container, { locations, selectedId, onSelect, onCle
       el("circle", {
         cx: x,
         cy: y,
-        r: 2.3,
+        r: 2.6,
         fill: isSelected ? "#FFE600" : "#E60012"
       })
     );
@@ -275,6 +434,7 @@ export function renderMapSvg(container, { locations, selectedId, onSelect, onCle
 
     nodeGroup.addEventListener("click", (ev) => {
       ev.stopPropagation();
+      if (dragged) return;
       onSelect(loc.id);
     });
     nodeGroup.addEventListener("keydown", (ev) => {
@@ -295,82 +455,91 @@ export function renderMapSvg(container, { locations, selectedId, onSelect, onCle
     }
   }
 
-  // 4. Iconic Persona 5 Railway Corridor connecting Dorm -> Academic AB -> Lushan South Rd -> Outer City
-  const railwayPath = "-12,542 66,486 114,438 182,388 214,332 252,286 286,218 304,152 346,96 404,64";
-  const activeUnlockedRail = "114,438 182,388 214,332 252,286 286,218 304,152";
-  const transitNetwork = el("g", {
-    fill: "none",
-    "stroke-linejoin": "miter",
-    "stroke-linecap": "butt",
-    "pointer-events": "none"
-  }, [
-    // Single clean cross-campus bent white avenue
-    el("polyline", {
-      points: "42,220 116,262 182,272 252,286 274,422 240,524 188,554 156,770",
-      stroke: "#FFFFFF",
-      "stroke-width": "2.4",
-      opacity: "0.48"
-    }),
-    // P5 Railway sleeper ticks
-    el("polyline", {
-      points: railwayPath,
-      stroke: "#FFFFFF",
-      "stroke-width": "9",
-      "stroke-dasharray": "2 8",
-      opacity: "0.46"
-    }),
-    // Main P5 Railway solid white spine
-    el("polyline", {
-      points: railwayPath,
-      stroke: "#FFFFFF",
-      "stroke-width": "3.4",
-      opacity: "0.95"
-    }),
-    // Active crimson express line connecting unlocked stations + campus spur to Canteen 1
-    el("polyline", {
-      points: activeUnlockedRail,
-      stroke: "#E60012",
-      "stroke-width": "5"
-    }),
-    el("polyline", {
-      points: "252,286 266,384",
-      stroke: "#E60012",
-      "stroke-width": "4.2"
-    }),
-    el("polyline", {
-      points: activeUnlockedRail,
-      stroke: "#FFFFFF",
-      "stroke-width": "1.2",
-      "stroke-dasharray": "8 6",
-      opacity: "0.85"
-    })
-  ]);
   svg.appendChild(transitNetwork);
 
-  // 5. Silent unexplored anchors (max 3)
+  // 4. Silent unexplored anchors (max 3)
   const lockedGroup = el("g", { class: "map-node-locked", "pointer-events": "none" });
-  for (const pt of UNEXPLORED_ANCHORS) {
+  for (const ptAnchor of UNEXPLORED_ANCHORS) {
     const occupied = locations.some(
-      (loc) => loc.unlocked && Math.hypot(loc.coords.x - pt.x, loc.coords.y - pt.y) < 28
+      (loc) => loc.unlocked && Math.hypot(loc.coords.x - ptAnchor.x, loc.coords.y - ptAnchor.y) < 36
     );
     if (occupied) continue;
     lockedGroup.appendChild(
       el("polygon", {
-        points: `${pt.x},${pt.y - 5.5} ${pt.x + 5.5},${pt.y} ${pt.x},${pt.y + 5.5} ${pt.x - 5.5},${pt.y}`,
+        points: `${ptAnchor.x},${ptAnchor.y - 6} ${ptAnchor.x + 6},${ptAnchor.y} ${ptAnchor.x},${ptAnchor.y + 6} ${ptAnchor.x - 6},${ptAnchor.y}`,
         fill: "#2A181D",
-        stroke: "#4E1B26",
-        "stroke-width": "1"
+        stroke: "#5E1E2C",
+        "stroke-width": "1.2"
       })
     );
   }
   svg.appendChild(lockedGroup);
 
-  // 6. Render top-layer unlocked nodes
+  // 5. Render top-layer unlocked nodes
   for (const loc of unlockedLocations) {
     if (!selectedId || loc.id === selectedId) {
       svg.appendChild(buildLocationNode(loc));
     }
   }
 
-  container.appendChild(svg);
+  stage.appendChild(svg);
+  container.appendChild(stage);
+
+  if (shouldAnimateFocus) {
+    stage.classList.add("is-animating");
+    setTimeout(() => stage.classList.remove("is-animating"), 320);
+  }
+
+  // Smooth single-finger pointer drag / pan (with tap-vs-drag detection)
+  let pointerId = null;
+  let startClientX = 0;
+  let startClientY = 0;
+  let startCamX = 0;
+  let startCamY = 0;
+
+  const onPointerDown = (ev) => {
+    if (ev.button && ev.button !== 0) return;
+    pointerId = ev.pointerId;
+    dragged = false;
+    startClientX = ev.clientX;
+    startClientY = ev.clientY;
+    startCamX = camera.x;
+    startCamY = camera.y;
+    stage.classList.remove("is-animating");
+    container.setPointerCapture?.(pointerId);
+  };
+
+  const onPointerMove = (ev) => {
+    if (pointerId === null || ev.pointerId !== pointerId) return;
+    const dx = ev.clientX - startClientX;
+    const dy = ev.clientY - startClientY;
+    if (!dragged && Math.hypot(dx, dy) > 7) {
+      dragged = true;
+    }
+    if (!dragged) return;
+    const next = clampCamera(startCamX + dx, startCamY + dy, container.clientWidth || vw, container.clientHeight || vh);
+    camera.x = next.x;
+    camera.y = next.y;
+    stage.style.transform = `translate3d(${camera.x}px, ${camera.y}px, 0)`;
+  };
+
+  const onPointerUp = (ev) => {
+    if (pointerId === null || ev.pointerId !== pointerId) return;
+    container.releasePointerCapture?.(pointerId);
+    pointerId = null;
+    if (dragged) {
+      setTimeout(() => { dragged = false; }, 40);
+    }
+  };
+
+  container.onpointerdown = onPointerDown;
+  container.onpointermove = onPointerMove;
+  container.onpointerup = onPointerUp;
+  container.onpointercancel = onPointerUp;
+
+  // Tap blank background (without dragging) to dismiss bottom sheet
+  bgGroup.addEventListener("click", () => {
+    if (dragged) return;
+    onClear();
+  });
 }

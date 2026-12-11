@@ -23,5 +23,7 @@ rsync -rt --delete --delete-excluded \
     --exclude='.DS_Store' \
     --include='/data/' \
     --include='/data/**' \
+    --include='/assets/' \
+    --include='/assets/**' \
     --exclude='*' \
     "$repo_root/" "$destination/"

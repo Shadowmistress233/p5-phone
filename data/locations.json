@@ -1,6 +1,10 @@
 {
-  "schemaVersion": 2,
+  "schemaVersion": 3,
   "mapProviderDefault": "baidu",
+  "canvas": {
+    "width": 900,
+    "height": 1100
+  },
   "regions": [
     {
       "id": "campus",
@@ -15,48 +19,62 @@
   ],
   "locations": [
     {
-      "id": "dorm",
-      "name": "宿舍",
-      "regionId": "campus",
-      "unlocked": true,
-      "coords": { "x": 114, "y": 438 },
-      "landmark": "dorm",
-      "activities": [],
-      "navQuery": ""
-    },
-    {
-      "id": "academic-ab",
-      "name": "教学区 A/B 座",
-      "regionId": "campus",
-      "unlocked": true,
-      "coords": { "x": 252, "y": 286 },
-      "landmark": "academic",
-      "activities": [],
-      "navQuery": "中南大学教学楼"
-    },
-    {
-      "id": "canteen-1",
-      "name": "一食堂",
-      "regionId": "campus",
-      "unlocked": true,
-      "coords": { "x": 266, "y": 384 },
-      "labelSide": "right",
-      "landmark": "canteen",
-      "activities": [],
-      "navQuery": "中南大学一食堂"
-    },
-    {
       "id": "lushannanlu",
       "name": "麓山南路",
       "regionId": "around",
       "unlocked": true,
-      "coords": { "x": 304, "y": 152 },
+      "coords": { "x": 450, "y": 175 },
+      "labelSide": "left",
       "landmark": "street",
       "activities": [
         { "id": "lsnl-kfc", "name": "肯德基", "stat": "", "points": 0 },
         { "id": "lsnl-mcd", "name": "麦当劳", "stat": "", "points": 0 }
       ],
       "navQuery": "长沙麓山南路"
+    },
+    {
+      "id": "dorm",
+      "name": "宿舍",
+      "regionId": "campus",
+      "unlocked": true,
+      "coords": { "x": 225, "y": 430 },
+      "labelSide": "right",
+      "landmark": "dorm",
+      "activities": [],
+      "navQuery": "中南大学升华学生公寓"
+    },
+    {
+      "id": "stadium",
+      "name": "操场 / 体育馆",
+      "regionId": "campus",
+      "unlocked": true,
+      "coords": { "x": 685, "y": 485 },
+      "labelSide": "left",
+      "landmark": "stadium",
+      "activities": [],
+      "navQuery": "中南大学新校区体育场"
+    },
+    {
+      "id": "academic-ab",
+      "name": "教学区 A/B 座",
+      "regionId": "campus",
+      "unlocked": true,
+      "coords": { "x": 465, "y": 715 },
+      "labelSide": "right",
+      "landmark": "academic",
+      "activities": [],
+      "navQuery": "中南大学新校区A座"
+    },
+    {
+      "id": "canteen-1",
+      "name": "一食堂",
+      "regionId": "campus",
+      "unlocked": true,
+      "coords": { "x": 275, "y": 775 },
+      "labelSide": "left",
+      "landmark": "canteen",
+      "activities": [],
+      "navQuery": "中南大学新校区一食堂"
     }
   ]
 }

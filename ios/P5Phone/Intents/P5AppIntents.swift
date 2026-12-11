@@ -48,6 +48,7 @@ struct P5LocationQuery: EntityStringQuery {
             P5Location(id: "dorm", name: "宿舍"),
             P5Location(id: "academic-ab", name: "教学区 A/B 座"),
             P5Location(id: "canteen-1", name: "一食堂"),
+            P5Location(id: "stadium", name: "操场 / 体育馆"),
             P5Location(id: "lushannanlu", name: "麓山南路")
         ]
         if let json = UserDefaults.standard.string(forKey: AppBridgeController.mirrorKey),

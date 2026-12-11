@@ -1,4 +1,4 @@
-import { renderMapSvg } from "./map-svg.js";
+import { renderMapSvg, resetMapCamera } from "./map-svg.js";
 import {
   isNativeIOS,
   haptic,
@@ -234,6 +234,46 @@ function showToast(text, highlight = "") {
   host.classList.add("is-show");
   clearTimeout(toastTimer);
   toastTimer = setTimeout(() => host.classList.remove("is-show"), 2000);
+}
+
+function triggerStatNoteBurst(statId, points = 2, isLevelUp = false, newLv = null) {
+  const layer = document.getElementById("p5-note-layer");
+  if (!layer) return;
+
+  const statLabel = STAT_META.find((s) => s.id === statId)?.label || "属性";
+  const count = isLevelUp ? 3 : Math.max(1, Math.min(3, Math.round(points || 1)));
+  const offsets = count === 1
+    ? [{ dx: "0px", rot: "-8deg", delay: "0ms" }]
+    : count === 2
+      ? [
+          { dx: "-10px", rot: "-14deg", delay: "0ms" },
+          { dx: "10px", rot: "8deg", delay: "90ms" }
+        ]
+      : [
+          { dx: "-16px", rot: "-16deg", delay: "0ms" },
+          { dx: "0px", rot: "-4deg", delay: "85ms" },
+          { dx: "16px", rot: "12deg", delay: "170ms" }
+        ];
+
+  const burst = document.createElement("div");
+  burst.className = "p5-stat-burst";
+  const notesHtml = offsets
+    .map(
+      (o) =>
+        `<span class="p5-note-glyph" style="--note-dx:${o.dx};--note-rot:${o.rot};--note-delay:${o.delay};">♪</span>`
+    )
+    .join("");
+  const tagText = isLevelUp && newLv ? `${statLabel} RANK UP · LV.${newLv}` : `${statLabel} +${points}`;
+  burst.innerHTML = `
+    <div class="p5-notes-row">${notesHtml}</div>
+    <div class="p5-note-tag${isLevelUp ? " is-levelup" : ""}">${escapeHtml(tagText)}</div>
+  `;
+
+  layer.innerHTML = "";
+  layer.appendChild(burst);
+  setTimeout(() => {
+    if (burst.parentElement === layer) burst.remove();
+  }, 1250);
 }
 
 function escapeHtml(str) {
@@ -706,6 +746,7 @@ function toggleSlotItem(slotId, itemId) {
     appState.logs = appState.logs.slice(0, 40);
 
     const statLabel = STAT_META.find((s) => s.id === item.stat)?.label || "属性";
+    triggerStatNoteBurst(item.stat, pts, afterLv > beforeLv, afterLv);
     if (afterLv > beforeLv) {
       haptic("success");
       showToast(`${statLabel} 升级`, `Lv.${afterLv}`);
@@ -1169,15 +1210,19 @@ function renderQuestDetail() {
   const list = document.getElementById("quest-subtasks-list");
   list.innerHTML = "";
   for (const sub of quest.subtasks) {
-    const subPct = Math.min(100, Math.round((sub.current / Math.max(1, sub.target)) * 100));
+    const targetVal = Math.max(1, Number(sub.target) || 1);
+    const curVal = Math.max(0, Number(sub.current) || 0);
+    const subPct = Math.min(100, Math.round((curVal / targetVal) * 100));
+    const atMin = curVal <= 0;
+    const atMax = curVal >= targetVal;
     const li = document.createElement("li");
     li.className = "subtask-row";
     li.innerHTML = `
       <div class="subtask-top">
         <span class="subtask-label">${escapeHtml(sub.label)}</span>
         <div class="subtask-controls">
-          <span class="subtask-ratio">${sub.current} / ${sub.target}<span>${escapeHtml(sub.unit || "")}</span></span>
-          ${!isArchived ? `<button type="button" class="stepper-minus" aria-label="减一">−</button><button type="button" class="quest-step-btn" aria-label="加一">+1</button>` : ""}
+          <span class="subtask-ratio">${curVal} / ${targetVal}<span>${escapeHtml(sub.unit || "")}</span></span>
+          ${!isArchived ? `<button type="button" class="stepper-minus" aria-label="减一"${atMin ? " disabled" : ""}>−</button><button type="button" class="quest-step-btn" aria-label="加一"${atMax ? " disabled" : ""}>${atMax ? "满" : "+1"}</button>` : ""}
         </div>
       </div>
       <div class="quest-track"><div class="quest-fill" style="width:${subPct}%;${isArchived ? "background:#5C5C66;" : ""}"></div></div>
@@ -1199,8 +1244,16 @@ function stepSubtask(questId, subId, delta) {
   const sub = quest.subtasks.find((s) => s.id === subId);
   if (!sub) return;
 
-  const next = Math.max(0, (Number(sub.current) || 0) + delta);
-  if (next === sub.current) return;
+  const target = Math.max(1, Number(sub.target) || 1);
+  const cur = Math.max(0, Number(sub.current) || 0);
+  if (delta > 0 && cur >= target) {
+    showToast(`${sub.label} 已达目标上限`, `${cur}/${target}`);
+    return;
+  }
+  const next = delta > 0
+    ? Math.min(target, cur + delta)
+    : Math.max(0, cur + delta);
+  if (next === cur) return;
   sub.current = next;
 
   if (delta > 0) {
@@ -1233,6 +1286,7 @@ function stepSubtask(questId, subId, delta) {
     appState.logs = appState.logs.slice(0, 40);
 
     const statLabel = STAT_META.find((s) => s.id === statKey)?.label || "属性";
+    triggerStatNoteBurst(statKey, pts, afterLv > beforeLv, afterLv);
     if (afterLv > beforeLv) {
       haptic("success");
       showToast(`${statLabel} 升级`, `Lv.${afterLv}`);
@@ -1526,7 +1580,16 @@ function bindEvents() {
     renderToday();
   });
 
-  // Map option editor & commit
+  // Map recenter + option editor & commit
+  document.getElementById("btn-map-recenter").addEventListener("click", () => {
+    haptic("light");
+    selectedLocationId = null;
+    selectedActivityId = null;
+    isAddingLocationOpt = false;
+    isManagingLocationOpts = false;
+    renderMap();
+    resetMapCamera(document.getElementById("map-canvas-wrap"), locationsData.locations);
+  });
   document.getElementById("btn-go-action").addEventListener("click", commitLocationAction);
 
   document.getElementById("btn-sheet-add-opt").addEventListener("click", () => {
