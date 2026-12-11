@@ -637,17 +637,16 @@ a {
 }
 
 .map-recenter-btn {
-  font-size: 13px;
+  font-size: 14px;
   font-weight: 900;
   letter-spacing: 0.06em;
   color: var(--fg);
-  background: rgba(11, 11, 15, 0.78);
-  padding: 6px 12px;
-  clip-path: polygon(8% 0%, 100% 0%, 92% 100%, 0% 100%);
+  padding: 4px 0;
+  text-shadow: 0 2px 6px rgba(11, 11, 15, 0.9);
 }
 
 .map-recenter-btn:active {
-  background: var(--red);
+  color: var(--red);
 }
 
 .map-canvas-wrap {
@@ -668,6 +667,7 @@ a {
   position: absolute;
   top: 0;
   left: 0;
+  transform-origin: 0 0;
   will-change: transform;
 }
 
@@ -688,13 +688,13 @@ a {
 }
 
 .p5-map-svg {
-  width: 900px;
-  height: 1100px;
+  width: 860px;
+  height: 1060px;
   display: block;
 }
 
 .map-bg-art {
-  filter: brightness(1.75) contrast(1.18) saturate(1.15);
+  filter: brightness(0.92) contrast(1.18);
 }
 
 /* Interactive map nodes */
@@ -702,8 +702,18 @@ a {
   cursor: pointer;
 }
 
+.map-landmark-sticker {
+  filter: drop-shadow(0 4px 10px rgba(11, 11, 15, 0.85));
+  transition: filter 0.14s ease, transform 0.14s ease;
+}
+
+.map-landmark-sticker.is-selected {
+  filter: drop-shadow(0 0 2px #FFE600) drop-shadow(0 6px 14px rgba(11, 11, 15, 0.95));
+}
+
 .p5-map-svg.has-selection .map-node:not(.is-selected) {
   opacity: 0.34;
+  filter: grayscale(1);
 }
 
 .map-node-label-bg {

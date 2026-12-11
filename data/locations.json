@@ -2,8 +2,8 @@
   "schemaVersion": 3,
   "mapProviderDefault": "baidu",
   "canvas": {
-    "width": 900,
-    "height": 1100
+    "width": 860,
+    "height": 1060
   },
   "regions": [
     {
@@ -23,8 +23,8 @@
       "name": "麓山南路",
       "regionId": "around",
       "unlocked": true,
-      "coords": { "x": 450, "y": 175 },
-      "labelSide": "left",
+      "coords": { "x": 435, "y": 205 },
+      "labelSide": "right",
       "landmark": "street",
       "activities": [
         { "id": "lsnl-kfc", "name": "肯德基", "stat": "", "points": 0 },
@@ -37,7 +37,7 @@
       "name": "宿舍",
       "regionId": "campus",
       "unlocked": true,
-      "coords": { "x": 225, "y": 430 },
+      "coords": { "x": 265, "y": 430 },
       "labelSide": "right",
       "landmark": "dorm",
       "activities": [],
@@ -48,7 +48,7 @@
       "name": "操场 / 体育馆",
       "regionId": "campus",
       "unlocked": true,
-      "coords": { "x": 685, "y": 485 },
+      "coords": { "x": 605, "y": 490 },
       "labelSide": "left",
       "landmark": "stadium",
       "activities": [],
@@ -59,7 +59,7 @@
       "name": "教学区 A/B 座",
       "regionId": "campus",
       "unlocked": true,
-      "coords": { "x": 465, "y": 715 },
+      "coords": { "x": 455, "y": 640 },
       "labelSide": "right",
       "landmark": "academic",
       "activities": [],
@@ -70,7 +70,7 @@
       "name": "一食堂",
       "regionId": "campus",
       "unlocked": true,
-      "coords": { "x": 275, "y": 775 },
+      "coords": { "x": 310, "y": 755 },
       "labelSide": "left",
       "landmark": "canteen",
       "activities": [],
