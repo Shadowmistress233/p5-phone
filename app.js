@@ -1,4 +1,15 @@
 import { renderMapSvg } from "./map-svg.js";
+import {
+  isNativeIOS,
+  haptic,
+  notifyReady,
+  requestCalendarStatus,
+  requestCalendarAndFetch,
+  fetchCalendarDay,
+  createNativeCalendarEvent,
+  syncStateMirror,
+  onNativeEvent
+} from "./native-bridge.js";
 
 const STORAGE_KEY = "p5-phone-state-v4";
 const LEGACY_KEYS = ["p5-phone-state-v3"];
@@ -61,6 +72,10 @@ let isCreatingQuest = false;
 let deleteConfirmArmed = false;
 let editDraftStat = "engineering";
 let toastTimer = null;
+
+// Native iOS Calendar cache (populated only inside iOS WKWebView)
+let nativeCalendarStatus = "notDetermined";
+const nativeCalendarByDate = Object.create(null);
 
 /* ==========================================================================
    BEIJING TIME (Asia/Shanghai) HELPERS
@@ -160,6 +175,57 @@ function loadState() {
 
 function saveState() {
   localStorage.setItem(STORAGE_KEY, JSON.stringify(appState));
+  pushNativeStateMirror();
+}
+
+function pushNativeStateMirror() {
+  if (!isNativeIOS() || !scheduleData || !locationsData || !questsData) return;
+  const bjNow = getBeijingNow();
+  const currentSlotId = scheduleData.slots[getSlotIndexByHour(bjNow.hour)]?.id || "evening";
+  syncStateMirror({
+    dateKey: bjNow.dateKey,
+    currentSlotId,
+    quests: getQuests().map((q) => ({
+      id: q.id,
+      title: q.title,
+      subtasks: (q.subtasks || []).map((s) => ({
+        id: s.id,
+        label: s.label,
+        current: s.current,
+        target: s.target,
+        unit: s.unit || ""
+      }))
+    })),
+    locations: locationsData.locations
+      .filter((l) => l.unlocked)
+      .map((l) => ({ id: l.id, name: l.name }))
+  });
+}
+
+function getEffectiveDayTemplate(dateKey) {
+  if (isNativeIOS() && nativeCalendarStatus === "authorized" && nativeCalendarByDate[dateKey]) {
+    return nativeCalendarByDate[dateKey];
+  }
+  const { dow } = parseDateKey(dateKey);
+  return scheduleData.weeklyTemplate[String(dow)] || { dayType: "day_off" };
+}
+
+function bucketNativeCalendarEvents(events) {
+  const bucketed = {};
+  for (const s of scheduleData.slots) bucketed[s.id] = [];
+  for (const ev of events || []) {
+    if (ev.isAllDay) continue;
+    const [hStr] = String(ev.startHHMM || "09:00").split(":");
+    const startHour = Number(hStr);
+    const slotIdx = Number.isNaN(startHour) ? 0 : getSlotIndexByHour(startHour);
+    const slotId = scheduleData.slots[slotIdx]?.id || "morning";
+    bucketed[slotId].push({
+      title: ev.title || "日程",
+      time: `${ev.startHHMM || "09:00"}-${ev.endHHMM || ev.startHHMM || "10:00"}`,
+      location: ev.location || ev.calendarTitle || ""
+    });
+  }
+  return bucketed;
 }
 
 function showToast(text, highlight = "") {
@@ -343,15 +409,13 @@ function getHighlightSlotId(dateKey, dayTemplate, bjNow) {
 
 function getDefaultTargetSlotId() {
   const bjNow = getBeijingNow();
-  const { dow } = parseDateKey(viewingDateKey);
-  const dayTemplate = scheduleData.weeklyTemplate[String(dow)] || {};
+  const dayTemplate = getEffectiveDayTemplate(viewingDateKey);
   return pendingSlotId || getHighlightSlotId(viewingDateKey, dayTemplate, bjNow) || scheduleData.slots[scheduleData.slots.length - 1].id;
 }
 
 function renderToday() {
   const bjNow = getBeijingNow();
-  const { dow } = parseDateKey(viewingDateKey);
-  const dayTemplate = scheduleData.weeklyTemplate[String(dow)] || { dayType: "day_off" };
+  const dayTemplate = getEffectiveDayTemplate(viewingDateKey);
   const isToday = viewingDateKey === bjNow.dateKey;
   const isPastDay = viewingDateKey < bjNow.dateKey;
 
@@ -440,18 +504,31 @@ function buildActiveSlotRow(slot, dayTemplate, bjNow, isHighlight) {
 
   // Calendar export helper (uses first task or slot label)
   const firstTask = items[0];
+  const calTitle = firstTask ? (firstTask.locationName ? `${firstTask.locationName} - ${firstTask.text}` : firstTask.text) : `${slot.label}安排`;
+  const calLocation = firstTask?.locationName || "";
   const calUrl = buildGoogleCalendarUrl({
-    title: firstTask ? (firstTask.locationName ? `${firstTask.locationName} - ${firstTask.text}` : firstTask.text) : `${slot.label}安排`,
+    title: calTitle,
     dateKey: viewingDateKey,
     slotId: slot.id,
-    location: firstTask?.locationName || ""
+    location: calLocation
   });
+
+  let calActionHtml = "";
+  if (isHighlight) {
+    if (isNativeIOS() && nativeCalendarStatus === "notDetermined") {
+      calActionHtml = `<button type="button" class="slot-inline-link" data-native-cal-connect="1">连接苹果日历</button>`;
+    } else if (isNativeIOS() && nativeCalendarStatus === "authorized") {
+      calActionHtml = `<button type="button" class="slot-inline-link" data-native-cal-add="1">写入苹果日历</button>`;
+    } else {
+      calActionHtml = `<a class="slot-inline-link" href="${calUrl}" target="_blank" rel="noopener noreferrer">同步 Google 日历 ↗</a>`;
+    }
+  }
 
   // Top label row
   const topHtml = `
     <div class="slot-top">
       <span class="slot-name">${escapeHtml(slot.label)}</span>
-      ${isHighlight ? `<a class="slot-inline-link" href="${calUrl}" target="_blank" rel="noopener noreferrer">同步 Google 日历 ↗</a>` : ""}
+      ${calActionHtml}
     </div>
   `;
 
@@ -521,6 +598,21 @@ function buildActiveSlotRow(slot, dayTemplate, bjNow, isHighlight) {
   }
 
   row.innerHTML = topHtml + coursesHtml + itemsHtml + inlineFormHtml + actionsHtml;
+
+  // Bind native iOS Calendar buttons (shown only inside native iOS shell)
+  row.querySelector("[data-native-cal-connect]")?.addEventListener("click", () => {
+    haptic("light");
+    requestCalendarAndFetch(viewingDateKey);
+  });
+  row.querySelector("[data-native-cal-add]")?.addEventListener("click", () => {
+    haptic("medium");
+    createNativeCalendarEvent({
+      title: calTitle,
+      dateKey: viewingDateKey,
+      slotId: slot.id,
+      location: calLocation
+    });
+  });
 
   // Bind task toggle & delete
   row.querySelectorAll("[data-toggle-id]").forEach((btn) => {
@@ -615,12 +707,17 @@ function toggleSlotItem(slotId, itemId) {
 
     const statLabel = STAT_META.find((s) => s.id === item.stat)?.label || "属性";
     if (afterLv > beforeLv) {
+      haptic("success");
       showToast(`${statLabel} 升级`, `Lv.${afterLv}`);
     } else {
+      haptic("success");
       showToast("已完成", `${statLabel} +${pts}`);
     }
   } else if (item.done) {
+    haptic("success");
     showToast("已完成", item.text);
+  } else {
+    haptic("light");
   }
 
   saveState();
@@ -657,6 +754,7 @@ function renderMap() {
     locations: locationsData.locations,
     selectedId: selectedLocationId,
     onSelect: (id) => {
+      haptic("light");
       selectedLocationId = id;
       isAddingLocationOpt = false;
       isManagingLocationOpts = false;
@@ -817,6 +915,7 @@ function commitLocationAction() {
   selectedActivityId = null;
   isAddingLocationOpt = false;
   isManagingLocationOpts = false;
+  haptic("medium");
   switchView("today");
   showToast(`已加入「${targetSlotLabel}」`, `${loc.name} · ${act.name}`);
 }
@@ -1135,11 +1234,14 @@ function stepSubtask(questId, subId, delta) {
 
     const statLabel = STAT_META.find((s) => s.id === statKey)?.label || "属性";
     if (afterLv > beforeLv) {
+      haptic("success");
       showToast(`${statLabel} 升级`, `Lv.${afterLv}`);
     } else {
+      haptic("medium");
       showToast(`${quest.title} · ${sub.label}`, `${next}/${sub.target}`);
     }
   } else {
+    haptic("light");
     showToast(`${sub.label} 已调回`, `${next}/${sub.target}`);
   }
 
@@ -1393,25 +1495,34 @@ function checkBeijingClockTick() {
 
 function bindEvents() {
   document.querySelectorAll(".nav-item").forEach((btn) => {
-    btn.addEventListener("click", () => switchView(btn.dataset.view));
+    btn.addEventListener("click", () => {
+      haptic("selection");
+      switchView(btn.dataset.view);
+    });
   });
 
   document.getElementById("btn-prev-day").addEventListener("click", () => {
+    haptic("selection");
     viewingDateKey = shiftDateKey(viewingDateKey, -1);
     showPastSlots = false;
     inlineAddingSlotId = null;
+    if (isNativeIOS() && nativeCalendarStatus === "authorized") fetchCalendarDay(viewingDateKey);
     renderToday();
   });
   document.getElementById("btn-next-day").addEventListener("click", () => {
+    haptic("selection");
     viewingDateKey = shiftDateKey(viewingDateKey, 1);
     showPastSlots = false;
     inlineAddingSlotId = null;
+    if (isNativeIOS() && nativeCalendarStatus === "authorized") fetchCalendarDay(viewingDateKey);
     renderToday();
   });
   document.getElementById("btn-reset-day").addEventListener("click", () => {
+    haptic("selection");
     viewingDateKey = getBeijingNow().dateKey;
     showPastSlots = false;
     inlineAddingSlotId = null;
+    if (isNativeIOS() && nativeCalendarStatus === "authorized") fetchCalendarDay(viewingDateKey);
     renderToday();
   });
 
@@ -1563,6 +1674,89 @@ function applyHashRoute() {
   }
 }
 
+function handleNativeAction(payload) {
+  const action = payload?.action;
+  if (!action) return;
+
+  if (action === "openMap" && payload.locationId) {
+    const loc = locationsData.locations.find((l) => l.id === payload.locationId);
+    if (loc) {
+      selectedLocationId = loc.id;
+      const acts = getLocationActivities(loc.id);
+      selectedActivityId = acts[0]?.id || null;
+      isAddingLocationOpt = false;
+      isManagingLocationOpts = false;
+      haptic("light");
+      switchView("map");
+    }
+  } else if (action === "addTask" && payload.text) {
+    viewingDateKey = getBeijingNow().dateKey;
+    const validSlots = new Set(scheduleData.slots.map((s) => s.id));
+    const targetSlotId = validSlots.has(payload.slotId) ? payload.slotId : getDefaultTargetSlotId();
+    addSlotItem(targetSlotId, { text: String(payload.text).trim() });
+    haptic("medium");
+    switchView("today");
+    const slotLabel = scheduleData.slots.find((s) => s.id === targetSlotId)?.label || "今日";
+    showToast(`已加入「${slotLabel}」`, String(payload.text).trim());
+  } else if (action === "stepQuest" && payload.questId) {
+    const quests = getQuests();
+    const q = quests.find((item) => item.id === payload.questId || item.title.toLowerCase() === String(payload.questId).toLowerCase());
+    if (q && Array.isArray(q.subtasks) && q.subtasks.length > 0) {
+      const sub = payload.subtaskId
+        ? q.subtasks.find((s) => s.id === payload.subtaskId || s.label.toLowerCase() === String(payload.subtaskId).toLowerCase()) || q.subtasks[0]
+        : q.subtasks[0];
+      activeQuestId = q.id;
+      isCreatingQuest = false;
+      isEditingQuest = false;
+      deleteConfirmArmed = false;
+      stepSubtask(q.id, sub.id, Number(payload.delta) || 1);
+      switchView("quest");
+    }
+  } else if (action === "openToday") {
+    viewingDateKey = getBeijingNow().dateKey;
+    showPastSlots = false;
+    inlineAddingSlotId = null;
+    if (nativeCalendarStatus === "authorized") fetchCalendarDay(viewingDateKey);
+    switchView("today");
+  }
+}
+
+function attachNativeBridge() {
+  if (!isNativeIOS()) return;
+
+  onNativeEvent("calendarStatus", (payload) => {
+    if (payload?.status) {
+      nativeCalendarStatus = payload.status;
+      renderToday();
+    }
+  });
+
+  onNativeEvent("calendarEvents", (payload) => {
+    if (payload?.status) nativeCalendarStatus = payload.status;
+    if (payload?.dateKey && Array.isArray(payload.events)) {
+      nativeCalendarByDate[payload.dateKey] = bucketNativeCalendarEvents(payload.events);
+      if (payload.dateKey === viewingDateKey) renderToday();
+    }
+  });
+
+  onNativeEvent("calendarCreated", (payload) => {
+    if (payload?.ok) {
+      haptic("success");
+      showToast("已写入苹果日历", payload.title || "");
+      if (nativeCalendarStatus === "authorized") fetchCalendarDay(viewingDateKey);
+    } else {
+      haptic("warning");
+      showToast("写入日历失败", payload?.error || "");
+    }
+  });
+
+  onNativeEvent("action", handleNativeAction);
+
+  requestCalendarStatus();
+  pushNativeStateMirror();
+  notifyReady();
+}
+
 async function init() {
   bindEvents();
   const [schedRes, locRes, questsRes] = await Promise.all([
@@ -1587,8 +1781,14 @@ async function init() {
   ensureLocationActivities();
   window.addEventListener("hashchange", applyHashRoute);
   applyHashRoute();
+  attachNativeBridge();
 
-  if ("serviceWorker" in navigator) {
+  const canUseSW = "serviceWorker" in navigator && (
+    window.location.protocol === "https:" ||
+    window.location.hostname === "localhost" ||
+    window.location.hostname === "127.0.0.1"
+  );
+  if (canUseSW) {
     navigator.serviceWorker.register("./sw.js").catch(() => {});
   }
 }

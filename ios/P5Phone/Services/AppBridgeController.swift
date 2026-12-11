@@ -1,0 +1,191 @@
+import Combine
+import UIKit
+import WebKit
+
+@MainActor
+final class AppBridgeController: ObservableObject {
+    static let shared = AppBridgeController()
+    static let mirrorKey = "p5_phone_native_mirror_v1"
+
+    enum Action {
+        case openMap(locationId: String)
+        case addTask(text: String, slotId: String?)
+        case stepQuest(questId: String, subtaskId: String?, delta: Int)
+        case openToday
+
+        var fields: [String: Any] {
+            switch self {
+            case let .openMap(locationId):
+                return ["action": "openMap", "locationId": locationId]
+            case let .addTask(text, slotId):
+                var payload: [String: Any] = ["action": "addTask", "text": text]
+                if let slotId { payload["slotId"] = slotId }
+                return payload
+            case let .stepQuest(questId, subtaskId, delta):
+                var payload: [String: Any] = ["action": "stepQuest", "questId": questId, "delta": delta]
+                if let subtaskId { payload["subtaskId"] = subtaskId }
+                return payload
+            case .openToday:
+                return ["action": "openToday"]
+            }
+        }
+    }
+
+    private let calendar = CalendarService()
+    private weak var webView: WKWebView?
+    private var isReady = false
+    private var pendingActions: [Action] = []
+
+    private init() {}
+
+    func attach(_ webView: WKWebView) {
+        self.webView = webView
+        isReady = false
+    }
+
+    func detach(_ webView: WKWebView) {
+        guard self.webView === webView else { return }
+        resetReadiness(for: webView)
+        self.webView = nil
+    }
+
+    func resetReadiness(for webView: WKWebView) {
+        if self.webView === webView { isReady = false }
+    }
+
+    func dispatch(_ action: Action) {
+        if isReady, webView != nil {
+            send("action", action.fields)
+            if case .openToday = action, calendar.status == .authorized {
+                sendCalendarEvents(for: calendar.todayKey())
+            }
+        } else {
+            pendingActions.append(action)
+        }
+    }
+
+    func handleDeepLink(_ url: URL) {
+        guard let components = URLComponents(url: url, resolvingAgainstBaseURL: false),
+              components.scheme?.lowercased() == "p5phone",
+              components.user == nil, components.password == nil, components.port == nil else { return }
+
+        let path = components.percentEncodedPath.split(separator: "/")
+        let query = components.queryItems ?? []
+        func value(_ name: String) -> String? {
+            query.first { $0.name == name }?.value
+        }
+
+        switch components.host?.lowercased() {
+        case "map" where path.count == 1:
+            guard let id = String(path[0]).removingPercentEncoding, !id.isEmpty else { return }
+            dispatch(.openMap(locationId: id))
+        case "add" where path.isEmpty:
+            guard let text = value("text"), !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
+            let slotId = value("slot").flatMap(SlotOption.init(rawValue:))?.rawValue
+            dispatch(.addTask(text: text, slotId: slotId))
+        case "quest" where path.count == 2 && path[1] == "step":
+            guard let id = String(path[0]).removingPercentEncoding, !id.isEmpty else { return }
+            let delta = value("delta").flatMap(Int.init) ?? 1
+            dispatch(.stepQuest(questId: id, subtaskId: value("subtask"), delta: delta))
+        case "today" where path.isEmpty:
+            dispatch(.openToday)
+        default:
+            break
+        }
+    }
+
+    func openExternalURL(_ url: URL) {
+        switch url.scheme?.lowercased() {
+        case "https", "http":
+            guard let host = url.host, !host.isEmpty else { return }
+        case "baidumap", "maps":
+            break
+        default:
+            return
+        }
+        UIApplication.shared.open(url)
+    }
+
+    func receive(_ message: WKScriptMessage) {
+        guard message.name == "p5Bridge", let webView, message.webView === webView,
+              message.frameInfo.isMainFrame,
+              let source = message.frameInfo.request.url, LocalAssetSchemeHandler.isLocal(source),
+              let payload = message.body as? [String: Any], let type = payload["type"] as? String else { return }
+
+        switch type {
+        case "ready":
+            guard !isReady else { return }
+            isReady = true
+            let actions = pendingActions
+            pendingActions.removeAll()
+            for action in actions { send("action", action.fields) }
+            if calendar.status == .authorized {
+                sendCalendarEvents(for: calendar.todayKey())
+            }
+        case "haptic":
+            if let style = payload["style"] as? String { HapticsService.play(style) }
+        case "calendar.status":
+            sendCalendarStatus()
+        case "calendar.requestAndFetch":
+            guard let dateKey = payload["dateKey"] as? String else { return }
+            Task { [weak self, weak webView] in
+                guard let self else { return }
+                await calendar.requestFullAccessIfNeeded()
+                guard let webView, self.webView === webView else { return }
+                sendCalendarEvents(for: dateKey)
+            }
+        case "calendar.fetch":
+            if let dateKey = payload["dateKey"] as? String { sendCalendarEvents(for: dateKey) }
+        case "calendar.createEvent":
+            createCalendarEvent(payload)
+        case "state.sync":
+            var snapshot = payload
+            snapshot.removeValue(forKey: "type")
+            if let data = try? JSONSerialization.data(withJSONObject: snapshot),
+               let json = String(data: data, encoding: .utf8) {
+                UserDefaults.standard.set(json, forKey: Self.mirrorKey)
+            }
+        case "openUrl":
+            if let value = payload["url"] as? String, let url = URL(string: value) {
+                openExternalURL(url)
+            }
+        default:
+            break
+        }
+    }
+
+    private func sendCalendarStatus() {
+        send("calendarStatus", ["status": calendar.status.rawValue])
+    }
+
+    private func sendCalendarEvents(for dateKey: String) {
+        guard let events = calendar.events(for: dateKey) else {
+            sendCalendarStatus()
+            return
+        }
+        send("calendarEvents", ["dateKey": dateKey, "status": "authorized", "events": events])
+    }
+
+    private func createCalendarEvent(_ payload: [String: Any]) {
+        guard let title = payload["title"] as? String, let dateKey = payload["dateKey"] as? String,
+              let slotId = payload["slotId"] as? String else {
+            send("calendarCreated", ["ok": false, "error": "请填写日程的标题、日期和时段。"])
+            return
+        }
+        do {
+            try calendar.createEvent(title: title, dateKey: dateKey, slotId: slotId, location: payload["location"] as? String)
+            send("calendarCreated", ["ok": true, "title": title])
+        } catch {
+            send("calendarCreated", ["ok": false, "error": error.localizedDescription])
+        }
+    }
+
+    private func send(_ type: String, _ fields: [String: Any]) {
+        var payload = fields
+        payload["type"] = type
+        guard let webView,
+              let data = try? JSONSerialization.data(withJSONObject: payload),
+              let json = String(data: data, encoding: .utf8) else { return }
+        webView.evaluateJavaScript("window.__P5_NATIVE__?.onNativeMessage(\(json))", completionHandler: nil)
+    }
+}

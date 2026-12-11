@@ -1,2 +1,6 @@
 .DS_Store
 design/
+ios/P5Phone.xcodeproj/xcuserdata/
+ios/P5Phone.xcodeproj/project.xcworkspace/xcuserdata/
+ios/DerivedData/
+ios/build/

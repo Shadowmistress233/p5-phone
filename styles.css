@@ -19,6 +19,7 @@
   --font-display: "Anton", "Impact", "Arial Black", sans-serif;
   --font-sans: "Noto Sans SC", -apple-system, BlinkMacSystemFont, "PingFang SC", sans-serif;
   --nav-height: 62px;
+  --nav-total: calc(var(--nav-height) + env(safe-area-inset-bottom, 0px));
 }
 
 *,
@@ -37,7 +38,17 @@ body {
   color: var(--fg);
   font-family: var(--font-sans);
   overflow: hidden;
+  overscroll-behavior: none;
   -webkit-font-smoothing: antialiased;
+  -webkit-touch-callout: none;
+  -webkit-user-select: none;
+  user-select: none;
+}
+
+input,
+textarea {
+  -webkit-user-select: text;
+  user-select: text;
 }
 
 button,
@@ -67,10 +78,12 @@ a {
 
 .view {
   position: absolute;
-  inset: 0 0 var(--nav-height) 0;
+  inset: 0 0 var(--nav-total) 0;
   display: none;
   overflow-y: auto;
   overflow-x: hidden;
+  -webkit-overflow-scrolling: touch;
+  overscroll-behavior-y: contain;
   scrollbar-width: none;
 }
 
@@ -400,9 +413,12 @@ a {
   background: transparent;
   border: none;
   border-bottom: 2px solid #3A3A46;
+  border-radius: 0;
+  -webkit-appearance: none;
+  appearance: none;
   color: var(--fg);
   font-family: var(--font-sans);
-  font-size: 15px;
+  font-size: 16px;
   font-weight: 700;
   padding: 6px 0;
   outline: none;
@@ -544,12 +560,28 @@ a {
   color: var(--red);
 }
 
+.slot-row.is-current .course-time,
+.slot-row.is-current .course-room {
+  color: rgba(255, 255, 255, 0.88);
+}
+
+.slot-row.is-current .course-item.is-ongoing .course-time {
+  color: var(--yellow);
+}
+
+.slot-row.is-current .course-item.is-passed .course-time,
+.slot-row.is-current .course-item.is-passed .course-title,
+.slot-row.is-current .course-item.is-passed .course-room {
+  color: rgba(255, 255, 255, 0.72);
+  text-decoration-color: rgba(11, 11, 15, 0.65);
+}
+
 /* ==========================================================================
    VIEW 2: FULL-BLEED P5 ABSTRACT TRANSIT MAP
    ========================================================================== */
 .view-map {
   position: absolute;
-  inset: 0 0 var(--nav-height) 0;
+  inset: 0 0 var(--nav-total) 0;
   overflow: hidden;
   background: var(--bg);
 }
@@ -1286,9 +1318,12 @@ a {
   background: transparent;
   border: none;
   border-bottom: 2px solid #2A2A33;
+  border-radius: 0;
+  -webkit-appearance: none;
+  appearance: none;
   color: var(--fg);
   font-family: var(--font-sans);
-  font-size: 15px;
+  font-size: 16px;
   font-weight: 700;
   padding: 6px 0;
   outline: none;
@@ -1461,7 +1496,7 @@ a {
   position: absolute;
   left: 0;
   right: 0;
-  bottom: calc(var(--nav-height) + 12px);
+  bottom: calc(var(--nav-total) + 12px);
   z-index: 40;
   pointer-events: none;
   display: flex;
@@ -1495,7 +1530,7 @@ a {
   left: 0;
   right: 0;
   bottom: 0;
-  height: var(--nav-height);
+  height: var(--nav-total);
   padding-bottom: env(safe-area-inset-bottom, 0px);
   background: var(--bg);
   display: flex;

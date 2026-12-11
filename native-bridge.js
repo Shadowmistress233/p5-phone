@@ -1,0 +1,84 @@
+const listeners = new Map();
+const pendingEvents = new Map();
+
+function bridgeHandler() {
+  return typeof window === "undefined" ? undefined : window.webkit?.messageHandlers?.p5Bridge;
+}
+
+function post(type, fields) {
+  const bridge = bridgeHandler();
+  if (typeof bridge?.postMessage === "function") {
+    bridge.postMessage({ ...fields, type });
+  }
+}
+
+function onNativeMessage(payload) {
+  const type = payload?.type;
+  if (typeof type !== "string") return;
+
+  const handlers = listeners.get(type);
+  if (!handlers?.size) {
+    if (!pendingEvents.has(type)) pendingEvents.set(type, []);
+    pendingEvents.get(type).push(payload);
+    return;
+  }
+
+  for (const handler of [...handlers]) handler(payload);
+}
+
+if (typeof window !== "undefined") {
+  window.__P5_NATIVE__ = { onNativeMessage };
+}
+
+export function isNativeIOS() {
+  return typeof bridgeHandler()?.postMessage === "function";
+}
+
+export function haptic(style) {
+  post("haptic", { style });
+}
+
+export function notifyReady() {
+  post("ready");
+}
+
+export function requestCalendarStatus() {
+  post("calendar.status");
+}
+
+export function requestCalendarAndFetch(dateKey) {
+  post("calendar.requestAndFetch", { dateKey });
+}
+
+export function fetchCalendarDay(dateKey) {
+  post("calendar.fetch", { dateKey });
+}
+
+export function createNativeCalendarEvent(payload) {
+  post("calendar.createEvent", payload);
+}
+
+export function syncStateMirror(summary) {
+  post("state.sync", summary);
+}
+
+export function openExternalUrl(url) {
+  post("openUrl", { url });
+}
+
+export function onNativeEvent(type, handler) {
+  if (typeof handler !== "function") return () => {};
+
+  if (!listeners.has(type)) listeners.set(type, new Set());
+  const handlers = listeners.get(type);
+  handlers.add(handler);
+
+  const pending = pendingEvents.get(type) ?? [];
+  pendingEvents.delete(type);
+  for (const event of pending) handler(event);
+
+  return () => {
+    handlers.delete(handler);
+    if (!handlers.size && listeners.get(type) === handlers) listeners.delete(type);
+  };
+}
