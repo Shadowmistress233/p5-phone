@@ -323,6 +323,26 @@ a {
   padding-bottom: 4px;
 }
 
+.inbox-reminders-list {
+  list-style: none;
+  padding: 0 22px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.native-today-strip {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  padding: 6px 22px 0;
+}
+
+.native-today-strip .plain-link-muted {
+  margin-left: 0;
+}
+
 /* Custom multi-task list inside any time slot */
 .slot-tasks {
   list-style: none;

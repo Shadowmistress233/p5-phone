@@ -58,6 +58,38 @@ export function createNativeCalendarEvent(payload) {
   post("calendar.createEvent", payload);
 }
 
+export function requestRemindersStatus() {
+  post("reminders.status");
+}
+
+export function requestRemindersAndFetch(dateKey) {
+  post("reminders.requestAndFetch", { dateKey });
+}
+
+export function fetchReminders(dateKey) {
+  post("reminders.fetch", { dateKey });
+}
+
+export function setNativeReminderCompleted(id, completed) {
+  post("reminders.complete", { id, completed });
+}
+
+export function createNativeReminder(payload) {
+  post("reminders.create", payload);
+}
+
+export function requestNotificationsStatus() {
+  post("notifications.status");
+}
+
+export function requestAndScheduleNotifications(items) {
+  post("notifications.requestAndSchedule", { items });
+}
+
+export function clearNativeNotifications() {
+  post("notifications.clear");
+}
+
 export function syncStateMirror(summary) {
   post("state.sync", summary);
 }

@@ -7,6 +7,13 @@ import {
   requestCalendarAndFetch,
   fetchCalendarDay,
   createNativeCalendarEvent,
+  requestRemindersStatus,
+  requestRemindersAndFetch,
+  fetchReminders,
+  setNativeReminderCompleted,
+  requestNotificationsStatus,
+  requestAndScheduleNotifications,
+  clearNativeNotifications,
   syncStateMirror,
   onNativeEvent
 } from "./native-bridge.js";
@@ -73,9 +80,19 @@ let deleteConfirmArmed = false;
 let editDraftStat = "engineering";
 let toastTimer = null;
 
-// Native iOS Calendar cache (populated only inside iOS WKWebView)
+// Native iOS Calendar, Reminders & Notifications state (populated only inside iOS WKWebView)
 let nativeCalendarStatus = "notDetermined";
 const nativeCalendarByDate = Object.create(null);
+let nativeRemindersStatus = "notDetermined";
+let nativeRemindersItems = [];
+let showRemindersInbox = false;
+let nativeNotificationsStatus = "notDetermined";
+let nativeNotificationsCount = 0;
+
+// Changsha real-time weather state (Open-Meteo, zero API key)
+const WEATHER_CACHE_KEY = "p5-phone-weather-v1";
+let currentWeather = { kind: "sun", temp: null, label: "晴" };
+let mockWeatherOverride = null;
 
 /* ==========================================================================
    BEIJING TIME (Asia/Shanghai) HELPERS
@@ -236,7 +253,7 @@ function showToast(text, highlight = "") {
   toastTimer = setTimeout(() => host.classList.remove("is-show"), 2000);
 }
 
-function triggerStatNoteBurst(statId, points = 2, isLevelUp = false, newLv = null) {
+function triggerStatNoteBurst(statId, points = 2, isLevelUp = false, newLv = null, isRainBonus = false) {
   const layer = document.getElementById("p5-note-layer");
   if (!layer) return;
 
@@ -263,7 +280,8 @@ function triggerStatNoteBurst(statId, points = 2, isLevelUp = false, newLv = nul
         `<span class="p5-note-glyph" style="--note-dx:${o.dx};--note-rot:${o.rot};--note-delay:${o.delay};">♪</span>`
     )
     .join("");
-  const tagText = isLevelUp && newLv ? `${statLabel} RANK UP · LV.${newLv}` : `${statLabel} +${points}`;
+  const rainPrefix = isRainBonus && !isLevelUp ? "雨天红利 · " : "";
+  const tagText = isLevelUp && newLv ? `${statLabel} RANK UP · LV.${newLv}` : `${rainPrefix}${statLabel} +${points}`;
   burst.innerHTML = `
     <div class="p5-notes-row">${notesHtml}</div>
     <div class="p5-note-tag${isLevelUp ? " is-levelup" : ""}">${escapeHtml(tagText)}</div>
@@ -274,6 +292,94 @@ function triggerStatNoteBurst(statId, points = 2, isLevelUp = false, newLv = nul
   setTimeout(() => {
     if (burst.parentElement === layer) burst.remove();
   }, 1250);
+}
+
+/* ==========================================================================
+   CHANGSHA REAL-TIME WEATHER (Open-Meteo, free & zero-key)
+   ========================================================================== */
+function classifyWmoCode(code) {
+  const n = Number(code);
+  if (Number.isNaN(n) || n <= 1) return { kind: "sun", label: "晴" };
+  if (n <= 48) return { kind: "cloud", label: n >= 45 ? "雾" : "阴" };
+  return { kind: "rain", label: n >= 71 && n <= 77 ? "雪" : "雨" };
+}
+
+function loadCachedWeather() {
+  if (mockWeatherOverride) {
+    const map = {
+      rain: { kind: "rain", temp: 10, label: "雨" },
+      cloud: { kind: "cloud", temp: 13, label: "阴" },
+      sun: { kind: "sun", temp: 18, label: "晴" }
+    };
+    currentWeather = map[mockWeatherOverride] || currentWeather;
+    return;
+  }
+  try {
+    const raw = localStorage.getItem(WEATHER_CACHE_KEY);
+    if (!raw) return;
+    const parsed = JSON.parse(raw);
+    if (parsed && parsed.kind) {
+      currentWeather = { kind: parsed.kind, temp: parsed.temp ?? null, label: parsed.label || "晴" };
+    }
+  } catch {}
+}
+
+async function refreshChangshaWeather() {
+  if (mockWeatherOverride) {
+    loadCachedWeather();
+    return;
+  }
+  try {
+    const raw = localStorage.getItem(WEATHER_CACHE_KEY);
+    if (raw) {
+      const parsed = JSON.parse(raw);
+      if (parsed?.ts && Date.now() - parsed.ts < 30 * 60 * 1000) {
+        currentWeather = { kind: parsed.kind, temp: parsed.temp ?? null, label: parsed.label || "晴" };
+        return;
+      }
+    }
+  } catch {}
+
+  try {
+    const url = "https://api.open-meteo.com/v1/forecast?latitude=28.155&longitude=112.936&current=weather_code,temperature_2m&timezone=Asia%2FShanghai";
+    const res = await fetch(url);
+    if (!res.ok) return;
+    const data = await res.json();
+    const cur = data?.current;
+    if (!cur) return;
+    const mapped = classifyWmoCode(cur.weather_code);
+    const temp = typeof cur.temperature_2m === "number" ? Math.round(cur.temperature_2m) : null;
+    currentWeather = { ...mapped, temp };
+    localStorage.setItem(WEATHER_CACHE_KEY, JSON.stringify({ ...currentWeather, ts: Date.now() }));
+    if (currentView === "today") renderToday();
+  } catch {}
+}
+
+function getSlotReminders(dateKey, slotId, highlightSlotId) {
+  if (!Array.isArray(nativeRemindersItems) || nativeRemindersItems.length === 0) return [];
+  return nativeRemindersItems.filter((item) => {
+    if (item.dueDateKey !== dateKey) return false;
+    if (item.dueHHMM) {
+      const [hStr] = String(item.dueHHMM).split(":");
+      const h = Number(hStr);
+      const idx = Number.isNaN(h) ? 0 : getSlotIndexByHour(h);
+      return scheduleData.slots[idx]?.id === slotId;
+    }
+    return slotId === (highlightSlotId || "evening");
+  });
+}
+
+function getInboxReminders() {
+  if (!Array.isArray(nativeRemindersItems) || nativeRemindersItems.length === 0) return [];
+  return nativeRemindersItems.filter((item) => !item.dueDateKey && !item.isCompleted);
+}
+
+function buildSlotNotificationSchedule() {
+  return [
+    { id: "lunch", title: "P5 Phone · 午饭时间", body: "上午收尾了，看看午饭和下午怎么安排。", hour: 12, minute: 0, repeats: true },
+    { id: "afternoon", title: "P5 Phone · 下午行动", body: "进入下午自由时段，打开看看待办执行单。", hour: 16, minute: 0, repeats: true },
+    { id: "evening", title: "P5 Phone · 晚间时段", body: "晚间时间到，推进主线还是放心娱乐，点开看一眼。", hour: 19, minute: 0, repeats: true }
+  ];
 }
 
 function escapeHtml(str) {
@@ -366,27 +472,50 @@ function renderP5HudCollage(dateKey, slotId) {
   const monthX = isTwoDigitMonth ? 8 : 20;
   const dayX = isTwoDigitMonth ? 80 : 70;
 
-  const sunCx = 226;
-  const sunCy = 42;
-  const rays = Array.from({ length: 8 }, (_, i) => {
-    const a = (i * Math.PI) / 4;
-    const x1 = sunCx + Math.cos(a) * 16;
-    const y1 = sunCy + Math.sin(a) * 16;
-    const x2 = sunCx + Math.cos(a - 0.17) * 11;
-    const y2 = sunCy + Math.sin(a - 0.17) * 11;
-    const x3 = sunCx + Math.cos(a + 0.17) * 11;
-    const y3 = sunCy + Math.sin(a + 0.17) * 11;
-    return `<polygon points="${x1.toFixed(1)},${y1.toFixed(1)} ${x2.toFixed(1)},${y2.toFixed(1)} ${x3.toFixed(1)},${y3.toFixed(1)}" fill="#0B0B0F"/>`;
-  }).join("");
+  const wxCx = 226;
+  const wxCy = 42;
+  let weatherArt = "";
+  if (currentWeather.kind === "rain") {
+    // Iconic Persona 5 black umbrella + crimson handle + sharp rain slashes on tilted white patch
+    weatherArt = `
+      <path d="M206,44 Q226,20 246,44 Z" fill="#0B0B0F"/>
+      <line x1="226" y1="26" x2="226" y2="57" stroke="#0B0B0F" stroke-width="3.2" stroke-linecap="square"/>
+      <path d="M226,56 Q226,62 220,61" fill="none" stroke="#E60012" stroke-width="3.4" stroke-linecap="round"/>
+      <line x1="210" y1="20" x2="205" y2="30" stroke="#E60012" stroke-width="2.6"/>
+      <line x1="242" y1="18" x2="237" y2="28" stroke="#E60012" stroke-width="2.6"/>
+      <line x1="246" y1="49" x2="242" y2="59" stroke="#0B0B0F" stroke-width="2.4"/>
+    `;
+  } else if (currentWeather.kind === "cloud") {
+    // Sharp angular P5 paper-cut cloud silhouette
+    weatherArt = `
+      <polygon points="205,53 207,38 219,35 225,27 239,30 245,40 249,53" fill="#0B0B0F"/>
+      <polygon points="212,48 242,48 240,51 210,51" fill="#E60012"/>
+    `;
+  } else {
+    const rays = Array.from({ length: 8 }, (_, i) => {
+      const a = (i * Math.PI) / 4;
+      const x1 = wxCx + Math.cos(a) * 16;
+      const y1 = wxCy + Math.sin(a) * 16;
+      const x2 = wxCx + Math.cos(a - 0.17) * 11;
+      const y2 = wxCy + Math.sin(a - 0.17) * 11;
+      const x3 = wxCx + Math.cos(a + 0.17) * 11;
+      const y3 = wxCy + Math.sin(a + 0.17) * 11;
+      return `<polygon points="${x1.toFixed(1)},${y1.toFixed(1)} ${x2.toFixed(1)},${y2.toFixed(1)} ${x3.toFixed(1)},${y3.toFixed(1)}" fill="#0B0B0F"/>`;
+    }).join("");
+    weatherArt = `<circle cx="${wxCx}" cy="${wxCy}" r="10" fill="#0B0B0F"/>${rays}`;
+  }
+
+  const weatherBadgeText = currentWeather.temp !== null
+    ? `长沙 ${currentWeather.temp}°${currentWeather.kind === "rain" ? " · 雨天+1♪" : ` ${currentWeather.label}`}`
+    : (currentWeather.kind === "rain" ? "雨天 +1♪" : "");
 
   const dayBadgeWidth = Math.max(106, weekdayWord.length * 14 + 34);
 
   host.innerHTML = `
-    <svg class="p5-hud-svg" viewBox="0 0 280 180" role="img" aria-label="${monthStr}月${dayStr}日 ${weekdayWord} ${slotWord}">
+    <svg class="p5-hud-svg" viewBox="0 0 280 186" role="img" aria-label="${monthStr}月${dayStr}日 ${weekdayWord} ${slotWord}">
       <g transform="rotate(-10 226 42)">
         <polygon points="198,16 256,12 252,70 194,72" fill="#FFFFFF"/>
-        <circle cx="${sunCx}" cy="${sunCy}" r="10" fill="#0B0B0F"/>
-        ${rays}
+        ${weatherArt}
       </g>
 
       <g transform="rotate(-6 92 60)">
@@ -420,6 +549,7 @@ function renderP5HudCollage(dateKey, slotId) {
         <polygon points="0,4 142,-2 138,36 -2,40" fill="#FFFFFF"/>
         <text x="70" y="28" text-anchor="middle" font-family="Anton, Impact, sans-serif" font-size="26" letter-spacing="0.4" fill="#0B0B0F">${slotWord}</text>
       </g>
+      ${weatherBadgeText ? `<text x="166" y="160" font-family="Noto Sans SC, sans-serif" font-size="12" font-weight="900" fill="${currentWeather.kind === "rain" ? "#FFE600" : "#A2A2AE"}">${escapeHtml(weatherBadgeText)}</text>` : ""}
     </svg>
   `;
 }
@@ -470,6 +600,8 @@ function renderToday() {
   const [vy, vm, vd] = viewingDateKey.split("-").map(Number);
   const diffDays = Math.round((Date.UTC(ty, tm - 1, td) - Date.UTC(vy, vm - 1, vd)) / 86400000);
   document.getElementById("countdown-days").textContent = diffDays > 0 ? String(diffDays) : diffDays === 0 ? "0" : "完";
+  const unitEl = document.querySelector(".countdown-unit");
+  if (unitEl) unitEl.textContent = diffDays >= 0 ? "天" : "";
   document.getElementById("countdown-title").textContent = scheduleData.countdown.title;
 
   const stream = document.getElementById("slots-stream");
@@ -511,8 +643,110 @@ function renderToday() {
 
   for (const slot of activeSlots) {
     const isHighlight = slot.id === highlightSlotId;
-    stream.appendChild(buildActiveSlotRow(slot, dayTemplate, bjNow, isHighlight));
+    stream.appendChild(buildActiveSlotRow(slot, dayTemplate, bjNow, isHighlight, highlightSlotId));
   }
+
+  // Unscheduled Apple Reminders inbox drawer (frameless, zero boxes)
+  const inboxItems = getInboxReminders();
+  if (inboxItems.length > 0) {
+    const inboxToggle = document.createElement("button");
+    inboxToggle.type = "button";
+    inboxToggle.className = "past-slots-toggle";
+    inboxToggle.innerHTML = `<span>苹果提醒收件箱（${inboxItems.length} 条未排期）</span><span>${showRemindersInbox ? "收起" : "展开"}</span>`;
+    inboxToggle.addEventListener("click", () => {
+      haptic("selection");
+      showRemindersInbox = !showRemindersInbox;
+      renderToday();
+    });
+    stream.appendChild(inboxToggle);
+
+    if (showRemindersInbox) {
+      const ul = document.createElement("ul");
+      ul.className = "inbox-reminders-list";
+      for (const rem of inboxItems) {
+        const li = document.createElement("li");
+        li.className = "slot-task-item";
+        li.innerHTML = `
+          <button type="button" class="slot-task-toggle">
+            <span class="slot-task-mark">○</span>
+            <span class="slot-task-text">${escapeHtml(rem.title)}</span>
+            ${rem.listTitle ? `<span class="slot-task-loc">${escapeHtml(rem.listTitle)}</span>` : ""}
+          </button>
+        `;
+        li.querySelector(".slot-task-toggle").addEventListener("click", () => toggleNativeReminderItem(rem));
+        ul.appendChild(li);
+      }
+      stream.appendChild(ul);
+    }
+  }
+
+  // Subtle native iOS quick-connect strip (Reminders + Slot Notifications)
+  if (isNativeIOS()) {
+    const bar = document.createElement("div");
+    bar.className = "native-today-strip";
+
+    const remBtn = document.createElement("button");
+    remBtn.type = "button";
+    remBtn.className = "plain-link";
+    if (nativeRemindersStatus === "authorized") {
+      remBtn.classList.add("plain-link-muted");
+      remBtn.textContent = "提醒事项已同步 · 刷新";
+      remBtn.addEventListener("click", () => {
+        haptic("light");
+        fetchReminders(viewingDateKey);
+        showToast("正在刷新提醒事项");
+      });
+    } else {
+      remBtn.textContent = "连接苹果提醒事项";
+      remBtn.addEventListener("click", () => {
+        haptic("light");
+        requestRemindersAndFetch(viewingDateKey);
+      });
+    }
+    bar.appendChild(remBtn);
+
+    const notifBtn = document.createElement("button");
+    notifBtn.type = "button";
+    notifBtn.className = "plain-link";
+    if (nativeNotificationsStatus === "authorized" && nativeNotificationsCount > 0) {
+      notifBtn.classList.add("plain-link-muted");
+      notifBtn.textContent = `时段提醒已开 (${nativeNotificationsCount})`;
+      notifBtn.addEventListener("click", () => {
+        haptic("light");
+        clearNativeNotifications();
+        showToast("已关闭时段通知提醒");
+      });
+    } else {
+      notifBtn.textContent = "开启时段提醒通知";
+      notifBtn.addEventListener("click", () => {
+        haptic("medium");
+        requestAndScheduleNotifications(buildSlotNotificationSchedule());
+      });
+    }
+    bar.appendChild(notifBtn);
+
+    stream.appendChild(bar);
+  }
+}
+
+function toggleNativeReminderItem(rem) {
+  const nextDone = !rem.isCompleted;
+  rem.isCompleted = nextDone;
+  setNativeReminderCompleted(rem.id, nextDone);
+  if (nextDone) {
+    const rainBonus = currentWeather.kind === "rain" ? 1 : 0;
+    const pts = 2 + rainBonus;
+    const beforeLv = xpToLevelInfo(appState.stats.life || 0).lv;
+    appState.stats.life = (appState.stats.life || 0) + pts;
+    const afterLv = xpToLevelInfo(appState.stats.life).lv;
+    saveState();
+    haptic("success");
+    triggerStatNoteBurst("life", pts, afterLv > beforeLv, afterLv, rainBonus > 0);
+    showToast("已完成并同步提醒事项", rem.title);
+  } else {
+    haptic("light");
+  }
+  renderToday();
 }
 
 function buildPastSlotRow(slot, dayTemplate) {
@@ -533,10 +767,12 @@ function buildPastSlotRow(slot, dayTemplate) {
   return row;
 }
 
-function buildActiveSlotRow(slot, dayTemplate, bjNow, isHighlight) {
+function buildActiveSlotRow(slot, dayTemplate, bjNow, isHighlight, highlightSlotId = null) {
   const courses = dayTemplate[slot.id] || [];
   const items = getSlotItems(viewingDateKey, slot.id);
+  const reminders = getSlotReminders(viewingDateKey, slot.id, highlightSlotId);
   const hasCourses = courses.length > 0;
+  const hasAnyItems = items.length > 0 || reminders.length > 0;
   const isAddingHere = inlineAddingSlotId === slot.id;
 
   const row = document.createElement("article");
@@ -588,10 +824,19 @@ function buildActiveSlotRow(slot, dayTemplate, bjNow, isHighlight) {
     }).join("")}</ul>`;
   }
 
-  // Custom multi-task items list
+  // Scheduled Apple Reminders + Custom multi-task items list
   let itemsHtml = "";
-  if (items.length > 0) {
-    itemsHtml = `<ul class="slot-tasks">${items.map((it) => `
+  if (hasAnyItems) {
+    const remRowsHtml = reminders.map((rem) => `
+      <li class="slot-task-item is-reminder${rem.isCompleted ? " is-done" : ""}" data-rem-id="${escapeHtml(rem.id)}">
+        <button type="button" class="slot-task-toggle" data-toggle-rem="${escapeHtml(rem.id)}">
+          <span class="slot-task-mark">${rem.isCompleted ? "✓" : "○"}</span>
+          <span class="slot-task-text">${escapeHtml(rem.title)}</span>
+          <span class="slot-task-loc">${escapeHtml(rem.dueHHMM || rem.listTitle || "提醒")}</span>
+        </button>
+      </li>
+    `).join("");
+    const customRowsHtml = items.map((it) => `
       <li class="slot-task-item${it.done ? " is-done" : ""}" data-item-id="${escapeHtml(it.id)}">
         <button type="button" class="slot-task-toggle" data-toggle-id="${escapeHtml(it.id)}">
           <span class="slot-task-mark">${it.done ? "✓" : "○"}</span>
@@ -600,7 +845,8 @@ function buildActiveSlotRow(slot, dayTemplate, bjNow, isHighlight) {
         </button>
         <button type="button" class="slot-task-del" data-del-id="${escapeHtml(it.id)}" aria-label="删除此项">×</button>
       </li>
-    `).join("")}</ul>`;
+    `).join("");
+    itemsHtml = `<ul class="slot-tasks">${remRowsHtml}${customRowsHtml}</ul>`;
   } else if (!hasCourses) {
     const emptyTitle = isHighlight ? (slot.id === "lunch" ? "午饭去哪吃？" : "自由行动") : (slot.id === "lunch" ? "午饭时段" : "自由时段");
     const emptySub = isHighlight ? "从地图挑一个据点，或直接加几项安排" : "";
@@ -654,7 +900,13 @@ function buildActiveSlotRow(slot, dayTemplate, bjNow, isHighlight) {
     });
   });
 
-  // Bind task toggle & delete
+  // Bind task & native reminder toggle/delete
+  row.querySelectorAll("[data-toggle-rem]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      const rem = reminders.find((r) => r.id === btn.dataset.toggleRem);
+      if (rem) toggleNativeReminderItem(rem);
+    });
+  });
   row.querySelectorAll("[data-toggle-id]").forEach((btn) => {
     btn.addEventListener("click", () => toggleSlotItem(slot.id, btn.dataset.toggleId));
   });
@@ -726,10 +978,11 @@ function toggleSlotItem(slotId, itemId) {
 
   item.done = !item.done;
 
-  // Grant optional stat XP once when checked off
+  // Grant optional stat XP once when checked off (+1 rainy day bonus in Changsha!)
   if (item.done && item.stat && !item.xpGranted) {
     item.xpGranted = true;
-    const pts = item.points || 2;
+    const rainBonus = currentWeather.kind === "rain" ? 1 : 0;
+    const pts = (item.points || 2) + rainBonus;
     const beforeLv = xpToLevelInfo(appState.stats[item.stat] || 0).lv;
     appState.stats[item.stat] = (appState.stats[item.stat] || 0) + pts;
     const afterLv = xpToLevelInfo(appState.stats[item.stat]).lv;
@@ -746,13 +999,13 @@ function toggleSlotItem(slotId, itemId) {
     appState.logs = appState.logs.slice(0, 40);
 
     const statLabel = STAT_META.find((s) => s.id === item.stat)?.label || "属性";
-    triggerStatNoteBurst(item.stat, pts, afterLv > beforeLv, afterLv);
+    triggerStatNoteBurst(item.stat, pts, afterLv > beforeLv, afterLv, rainBonus > 0);
     if (afterLv > beforeLv) {
       haptic("success");
       showToast(`${statLabel} 升级`, `Lv.${afterLv}`);
     } else {
       haptic("success");
-      showToast("已完成", `${statLabel} +${pts}`);
+      showToast(rainBonus ? "雨天红利" : "已完成", `${statLabel} +${pts}`);
     }
   } else if (item.done) {
     haptic("success");
@@ -1258,7 +1511,8 @@ function stepSubtask(questId, subId, delta) {
 
   if (delta > 0) {
     const statKey = quest.stat || "engineering";
-    const pts = quest.pointsPerStep || 2;
+    const rainBonus = currentWeather.kind === "rain" ? 1 : 0;
+    const pts = (quest.pointsPerStep || 2) + rainBonus;
     const beforeLv = xpToLevelInfo(appState.stats[statKey] || 0).lv;
     appState.stats[statKey] = (appState.stats[statKey] || 0) + pts;
     const afterLv = xpToLevelInfo(appState.stats[statKey]).lv;
@@ -1286,7 +1540,7 @@ function stepSubtask(questId, subId, delta) {
     appState.logs = appState.logs.slice(0, 40);
 
     const statLabel = STAT_META.find((s) => s.id === statKey)?.label || "属性";
-    triggerStatNoteBurst(statKey, pts, afterLv > beforeLv, afterLv);
+    triggerStatNoteBurst(statKey, pts, afterLv > beforeLv, afterLv, rainBonus > 0);
     if (afterLv > beforeLv) {
       haptic("success");
       showToast(`${statLabel} 升级`, `Lv.${afterLv}`);
@@ -1561,6 +1815,7 @@ function bindEvents() {
     showPastSlots = false;
     inlineAddingSlotId = null;
     if (isNativeIOS() && nativeCalendarStatus === "authorized") fetchCalendarDay(viewingDateKey);
+    if (isNativeIOS() && nativeRemindersStatus === "authorized") fetchReminders(viewingDateKey);
     renderToday();
   });
   document.getElementById("btn-next-day").addEventListener("click", () => {
@@ -1569,6 +1824,7 @@ function bindEvents() {
     showPastSlots = false;
     inlineAddingSlotId = null;
     if (isNativeIOS() && nativeCalendarStatus === "authorized") fetchCalendarDay(viewingDateKey);
+    if (isNativeIOS() && nativeRemindersStatus === "authorized") fetchReminders(viewingDateKey);
     renderToday();
   });
   document.getElementById("btn-reset-day").addEventListener("click", () => {
@@ -1577,6 +1833,7 @@ function bindEvents() {
     showPastSlots = false;
     inlineAddingSlotId = null;
     if (isNativeIOS() && nativeCalendarStatus === "authorized") fetchCalendarDay(viewingDateKey);
+    if (isNativeIOS() && nativeRemindersStatus === "authorized") fetchReminders(viewingDateKey);
     renderToday();
   });
 
@@ -1813,9 +2070,53 @@ function attachNativeBridge() {
     }
   });
 
+  onNativeEvent("remindersStatus", (payload) => {
+    if (payload?.status) {
+      nativeRemindersStatus = payload.status;
+      renderToday();
+    }
+  });
+
+  onNativeEvent("remindersList", (payload) => {
+    if (payload?.status) nativeRemindersStatus = payload.status;
+    if (Array.isArray(payload?.items)) {
+      nativeRemindersItems = payload.items;
+      renderToday();
+    }
+  });
+
+  onNativeEvent("reminderUpdated", (payload) => {
+    if (!payload?.ok) {
+      haptic("warning");
+      showToast("同步提醒事项失败", payload?.error || "");
+      if (nativeRemindersStatus === "authorized") fetchReminders(viewingDateKey);
+    }
+  });
+
+  onNativeEvent("notificationsStatus", (payload) => {
+    if (payload?.status) nativeNotificationsStatus = payload.status;
+    if (typeof payload?.scheduledCount === "number") nativeNotificationsCount = payload.scheduledCount;
+    renderToday();
+  });
+
+  onNativeEvent("notificationsScheduled", (payload) => {
+    if (payload?.status) nativeNotificationsStatus = payload.status;
+    if (typeof payload?.count === "number") nativeNotificationsCount = payload.count;
+    if (payload?.ok) {
+      haptic("success");
+      showToast("已开启时段通知", `每天 ${payload.count} 次提醒`);
+    } else {
+      haptic("warning");
+      showToast("通知未开启", payload?.error || "请在系统设置允许通知");
+    }
+    renderToday();
+  });
+
   onNativeEvent("action", handleNativeAction);
 
   requestCalendarStatus();
+  requestRemindersStatus();
+  requestNotificationsStatus();
   pushNativeStateMirror();
   notifyReady();
 }
@@ -1835,6 +2136,10 @@ async function init() {
   if (params.has("hour")) {
     mockHourOverride = Number(params.get("hour"));
   }
+  if (params.has("weather")) {
+    mockWeatherOverride = params.get("weather");
+  }
+  loadCachedWeather();
   const bjNow = getBeijingNow();
   viewingDateKey = params.get("date") && /^\d{4}-\d{2}-\d{2}$/.test(params.get("date"))
     ? params.get("date")
@@ -1845,6 +2150,7 @@ async function init() {
   window.addEventListener("hashchange", applyHashRoute);
   applyHashRoute();
   attachNativeBridge();
+  refreshChangshaWeather();
 
   const canUseSW = "serviceWorker" in navigator && (
     window.location.protocol === "https:" ||

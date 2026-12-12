@@ -37,6 +37,10 @@
     <string>允许 P5 Phone 读取系统日历，把课表和日程同步到「今日」，并在你选择时添加日程。</string>
     <key>NSCalendarsUsageDescription</key>
     <string>允许 P5 Phone 同步系统日历中的课表和日程。</string>
+    <key>NSRemindersFullAccessUsageDescription</key>
+    <string>允许 P5 Phone 将个人提醒事项同步到「今日」的对应时段，并在你操作时新建提醒或更新完成状态。</string>
+    <key>NSRemindersUsageDescription</key>
+    <string>允许 P5 Phone 访问个人提醒事项，以便同步到「今日」的对应时段。</string>
     <key>UILaunchScreen</key>
     <dict>
         <key>UIColorName</key>

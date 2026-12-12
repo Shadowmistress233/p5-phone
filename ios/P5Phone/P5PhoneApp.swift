@@ -5,6 +5,10 @@ import SwiftUI
 struct P5PhoneApp: App {
     @StateObject private var bridge = AppBridgeController.shared
 
+    init() {
+        _ = NotificationService.shared
+    }
+
     var body: some Scene {
         WindowGroup {
             ContentView(bridge: bridge)

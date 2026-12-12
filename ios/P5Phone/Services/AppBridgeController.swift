@@ -32,6 +32,8 @@ final class AppBridgeController: ObservableObject {
     }
 
     private let calendar = CalendarService()
+    private let reminders = RemindersService()
+    private let notifications = NotificationService.shared
     private weak var webView: WKWebView?
     private var isReady = false
     private var pendingActions: [Action] = []
@@ -119,9 +121,17 @@ final class AppBridgeController: ObservableObject {
             let actions = pendingActions
             pendingActions.removeAll()
             for action in actions { send("action", action.fields) }
+            sendCalendarStatus()
             if calendar.status == .authorized {
                 sendCalendarEvents(for: calendar.todayKey())
             }
+            sendRemindersStatus()
+            Task {
+                if reminders.status == .authorized {
+                    await sendRemindersList(for: calendar.todayKey())
+                }
+            }
+            Task { await sendNotificationsStatus() }
         case "haptic":
             if let style = payload["style"] as? String { HapticsService.play(style) }
         case "calendar.status":
@@ -138,6 +148,44 @@ final class AppBridgeController: ObservableObject {
             if let dateKey = payload["dateKey"] as? String { sendCalendarEvents(for: dateKey) }
         case "calendar.createEvent":
             createCalendarEvent(payload)
+        case "reminders.status":
+            sendRemindersStatus()
+        case "reminders.requestAndFetch", "reminders.fetch":
+            guard let dateKey = payload["dateKey"] as? String else { return }
+            Task {
+                if type == "reminders.requestAndFetch" {
+                    await reminders.requestFullAccessIfNeeded()
+                }
+                await sendRemindersList(for: dateKey)
+            }
+        case "reminders.complete":
+            updateReminder(payload)
+        case "reminders.create":
+            createReminder(payload)
+        case "notifications.status":
+            Task { await sendNotificationsStatus() }
+        case "notifications.requestAndSchedule":
+            guard let items = payload["items"] as? [[String: Any]] else {
+                Task {
+                    let current = await notifications.status()
+                    send("notificationsScheduled", [
+                        "ok": false, "status": current.status, "count": current.scheduledCount,
+                        "error": "请检查通知时段设置。"
+                    ])
+                }
+                return
+            }
+            Task {
+                let result = await notifications.requestAndSchedule(items: items)
+                var fields: [String: Any] = ["ok": result.ok, "status": result.status, "count": result.count]
+                if let error = result.error { fields["error"] = error }
+                send("notificationsScheduled", fields)
+            }
+        case "notifications.clear":
+            Task {
+                await notifications.clearScheduled()
+                await sendNotificationsStatus()
+            }
         case "state.sync":
             var snapshot = payload
             snapshot.removeValue(forKey: "type")
@@ -178,6 +226,56 @@ final class AppBridgeController: ObservableObject {
         } catch {
             send("calendarCreated", ["ok": false, "error": error.localizedDescription])
         }
+    }
+
+    private func sendRemindersStatus() {
+        send("remindersStatus", ["status": reminders.status.rawValue])
+    }
+
+    private func sendRemindersList(for dateKey: String) async {
+        guard let webView else { return }
+        let items = await reminders.fetchReminders(for: dateKey)
+        guard self.webView === webView, isReady else { return }
+        guard let items else {
+            sendRemindersStatus()
+            return
+        }
+        send("remindersList", ["dateKey": dateKey, "status": "authorized", "items": items])
+    }
+
+    private func updateReminder(_ payload: [String: Any]) {
+        guard let id = payload["id"] as? String, let completed = payload["completed"] as? Bool else { return }
+        var fields: [String: Any] = ["ok": true, "id": id, "completed": completed]
+        do {
+            try reminders.setCompleted(id: id, completed: completed)
+        } catch {
+            fields["ok"] = false
+            fields["error"] = error.localizedDescription
+        }
+        send("reminderUpdated", fields)
+    }
+
+    private func createReminder(_ payload: [String: Any]) {
+        guard let title = payload["title"] as? String else {
+            send("reminderCreated", ["ok": false, "error": "请填写提醒事项的标题。"])
+            return
+        }
+        let dateKey = payload["dateKey"] as? String
+        do {
+            try reminders.createReminder(
+                title: title, dateKey: dateKey, slotId: payload["slotId"] as? String,
+                notes: payload["notes"] as? String
+            )
+            send("reminderCreated", ["ok": true, "title": title])
+            Task { await sendRemindersList(for: dateKey ?? calendar.todayKey()) }
+        } catch {
+            send("reminderCreated", ["ok": false, "error": error.localizedDescription])
+        }
+    }
+
+    private func sendNotificationsStatus() async {
+        let current = await notifications.status()
+        send("notificationsStatus", ["status": current.status, "scheduledCount": current.scheduledCount])
     }
 
     private func send(_ type: String, _ fields: [String: Any]) {
