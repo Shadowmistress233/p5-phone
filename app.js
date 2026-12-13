@@ -50,6 +50,25 @@ const STAT_META = [
   { id: "life", label: "生活" }
 ];
 
+const STAT_ICON_PATHS = {
+  study: "M208,24H72A32,32,0,0,0,40,56V224a8,8,0,0,0,8,8H192a8,8,0,0,0,0-16H56a16,16,0,0,1,16-16H208a8,8,0,0,0,8-8V32A8,8,0,0,0,208,24ZM120,40h48v72L144,94,120,112Z",
+  engineering: "M216,130.16q.06-2.16,0-4.32l14.92-18.64a8,8,0,0,0,1.48-7.06,107.6,107.6,0,0,0-10.88-26.25,8,8,0,0,0-6-3.93l-23.72-2.64q-1.48-1.56-3-3L186,40.54a8,8,0,0,0-3.94-6,107.29,107.29,0,0,0-26.25-10.86,8,8,0,0,0-7.06,1.48L130.16,40Q128,40,125.84,40L107.2,25.11a8,8,0,0,0-7.06-1.48A107.6,107.6,0,0,0,73.89,34.51a8,8,0,0,0-3.93,6L67.32,64.27q-1.56,1.49-3,3L40.54,70a8,8,0,0,0-6,3.94,107.71,107.71,0,0,0-10.87,26.25,8,8,0,0,0,1.49,7.06L40,125.84q-.06,2.16,0,4.32L25.11,148.8a8,8,0,0,0-1.48,7.06,107.6,107.6,0,0,0,10.88,26.25,8,8,0,0,0,6,3.93l23.72,2.64q1.49,1.56,3,3L70,215.46a8,8,0,0,0,3.94,6,107.71,107.71,0,0,0,26.25,10.87,8,8,0,0,0,7.06-1.49L125.84,216q2.16.06,4.32,0l18.64,14.92a8,8,0,0,0,7.06,1.48,107.21,107.21,0,0,0,26.25-10.88,8,8,0,0,0,3.93-6l2.64-23.72q1.56-1.48,3-3L215.46,186a8,8,0,0,0,6-3.94,107.71,107.71,0,0,0,10.87-26.25,8,8,0,0,0-1.49-7.06ZM128,168a40,40,0,1,1,40-40A40,40,0,0,1,128,168Z",
+  fitness: "M215.79,118.17a8,8,0,0,0-5-5.66L153.18,90.9l14.66-73.33a8,8,0,0,0-13.69-7l-112,120a8,8,0,0,0,3,13l57.63,21.61L88.16,238.43a8,8,0,0,0,13.69,7l112-120A8,8,0,0,0,215.79,118.17Z",
+  explore: "M128,24A104,104,0,1,0,232,128,104.11,104.11,0,0,0,128,24Zm51.58,57.79-32,64a8.08,8.08,0,0,1-3.58,3.58l-64,32a8,8,0,0,1-10.74-10.74l32-64a8.08,8.08,0,0,1,3.58-3.58l64-32a8,8,0,0,1,10.74,10.74Z",
+  life: "M80,56V24a8,8,0,0,1,16,0V56a8,8,0,0,1-16,0Zm40,8a8,8,0,0,0,8-8V24a8,8,0,0,0-16,0V56A8,8,0,0,0,120,64Zm32,0a8,8,0,0,0,8-8V24a8,8,0,0,0-16,0V56A8,8,0,0,0,152,64Zm96,56v8a40,40,0,0,1-37.51,39.91,96.59,96.59,0,0,1-27,40.09H208a8,8,0,0,1,0,16H32a8,8,0,0,1,0-16H56.54A96.3,96.3,0,0,1,24,136V88a8,8,0,0,1,8-8H208A40,40,0,0,1,248,120Zm-16,0a24,24,0,0,0-16-22.62V151A24,24,0,0,0,232,128Z"
+};
+
+const SLOT_ICON_PATHS = {
+  morning: "M120,40V16a8,8,0,0,1,16,0V40a8,8,0,0,1-16,0Zm72,88a64,64,0,1,1-64-64A64.07,64.07,0,0,1,192,128Zm-136,0a72,72,0,0,1,.45-8H32a8,8,0,0,0,0,16H56.45A72,72,0,0,1,56,128Zm168-8H199.55a72,72,0,0,1,0,16H224a8,8,0,0,0,0-16ZM60.06,71.37a8,8,0,0,0,11.31-11.31L54.4,43.09A8,8,0,0,0,43.09,54.4ZM190.29,77a8,8,0,0,0,5.65-2.34l17-17a8,8,0,0,0-11.31-11.31l-17,17A8,8,0,0,0,190.29,77ZM24,192a8,8,0,0,0,8,8H224a8,8,0,0,0,0-16H32A8,8,0,0,0,24,192Z",
+  lunch: "M224,104h-8.37l16.71-45.28a8,8,0,1,0-15-5.54L198.6,104H32a8,8,0,0,0-8,8,104.22,104.22,0,0,0,56,92.34V216a8,8,0,0,0,8,8h80a8,8,0,0,0,8-8V204.34A104.22,104.22,0,0,0,232,112,8,8,0,0,0,224,104Z",
+  afternoon: "M120,40V16a8,8,0,0,1,16,0V40a8,8,0,0,1-16,0Zm8,24a64,64,0,1,0,64,64A64.07,64.07,0,0,0,128,64ZM58.34,69.66A8,8,0,0,0,69.66,58.34l-16-16A8,8,0,0,0,42.34,53.66Zm0,116.68-16,16a8,8,0,0,0,11.32,11.32l16-16a8,8,0,0,0-11.32-11.32ZM192,72a8,8,0,0,0,5.66-2.34l16-16a8,8,0,0,0-11.32-11.32l-16,16A8,8,0,0,0,192,72Zm5.66,114.34a8,8,0,0,0-11.32,11.32l16,16a8,8,0,0,0,11.32-11.32ZM48,128a8,8,0,0,0-8-8H16a8,8,0,0,0,0,16H40A8,8,0,0,0,48,128Zm80,80a8,8,0,0,0-8,8v24a8,8,0,0,0,16,0V216A8,8,0,0,0,128,208Zm112-88H216a8,8,0,0,0,0,16h24a8,8,0,0,0,0-16Z",
+  evening: "M235.54,150.21a104.84,104.84,0,0,1-37,52.91A104,104,0,0,1,32,120,103.09,103.09,0,0,1,52.88,57.48a104.84,104.84,0,0,1,52.91-37,8,8,0,0,1,10,10,88.08,88.08,0,0,0,109.8,109.8,8,8,0,0,1,10,10Z"
+};
+
+function solidIconSvg(pathD, className = "") {
+  return `<svg class="${className}" viewBox="0 0 256 256" aria-hidden="true"><path fill="currentColor" d="${pathD}"/></svg>`;
+}
+
 const DEFAULT_STATE = {
   schemaVersion: 4,
   stats: { study: 6, engineering: 8, fitness: 2, explore: 4, life: 4 },
@@ -138,7 +157,7 @@ function getNaviAvatarSrc() {
 
 function syncNaviAvatarImgs() {
   const src = getNaviAvatarSrc();
-  document.querySelectorAll(".sns-top-avatar, .sns-avatar-img").forEach((img) => {
+  document.querySelectorAll(".sns-top-avatar, .sns-avatar-img, .sys-avatar-thumb").forEach((img) => {
     img.src = src;
   });
 }
@@ -737,11 +756,12 @@ function renderToday() {
 
   renderP5HudCollage(viewingDateKey, hudSlotId);
 
-  // Countdown (from editable Palace / Exam queue)
+  // Countdown (from editable Palace / Exam queue + 10-tick urgency ruler)
   const primaryPalace = getPrimaryPalace(viewingDateKey);
   const daysEl = document.getElementById("countdown-days");
   const unitEl = document.querySelector(".countdown-unit");
   const titleEl = document.getElementById("countdown-title");
+  const rulerEl = document.getElementById("countdown-ruler");
   if (primaryPalace) {
     const diffDays = computeDaysDiff(viewingDateKey, primaryPalace.targetDate);
     if (diffDays > 0) {
@@ -758,17 +778,31 @@ function renderToday() {
       if (unitEl) unitEl.textContent = "";
     }
     titleEl.textContent = primaryPalace.title;
+    if (rulerEl) {
+      const remTicks = diffDays <= 0 ? 0 : Math.max(1, Math.min(10, Math.ceil((diffDays / 30) * 10)));
+      const nowIdx = Math.max(0, Math.min(9, 10 - remTicks));
+      rulerEl.innerHTML = Array.from({ length: 10 }, (_, i) => {
+        const cls = i === nowIdx && diffDays > 0
+          ? "countdown-tick is-now"
+          : i >= 10 - remTicks
+            ? "countdown-tick is-remaining"
+            : "countdown-tick";
+        return `<span class="${cls}"></span>`;
+      }).join("");
+      rulerEl.classList.remove("is-hidden");
+    }
   } else {
     daysEl.textContent = "CLEAR";
     daysEl.classList.add("is-done");
     if (unitEl) unitEl.textContent = "";
-    titleEl.textContent = "点此设下一目标";
+    titleEl.textContent = "设下一目标";
+    if (rulerEl) rulerEl.classList.add("is-hidden");
   }
 
   const stream = document.getElementById("slots-stream");
   stream.innerHTML = "";
 
-  // Split slots into past vs active/upcoming (Rolling Window — past slots collapse so screen never crowds!)
+  // Split slots into past vs active/upcoming
   const pastSlots = [];
   const activeSlots = [];
 
@@ -780,26 +814,37 @@ function renderToday() {
     }
   });
 
-  if (pastSlots.length > 0) {
-    const names = pastSlots.map((s) => s.label).join("、");
-    const toggleBtn = document.createElement("button");
-    toggleBtn.type = "button";
-    toggleBtn.className = "past-slots-toggle";
-    toggleBtn.innerHTML = `<span>已过 ${pastSlots.length} 个时段（${escapeHtml(names)}）</span><span>${showPastSlots ? "收起" : "展开"}</span>`;
-    toggleBtn.addEventListener("click", () => {
-      showPastSlots = !showPastSlots;
-      renderToday();
-    });
-    stream.appendChild(toggleBtn);
-
-    if (showPastSlots) {
-      const wrap = document.createElement("div");
-      wrap.className = "past-slots-wrap";
-      for (const slot of pastSlots) {
-        wrap.appendChild(buildPastSlotRow(slot, dayTemplate));
-      }
-      stream.appendChild(wrap);
+  // Graphic 4-slot solid icon timeline bar (replaces verbose "已过 X 个时段" text)
+  const tlBar = document.createElement("div");
+  tlBar.className = "slot-timeline-bar";
+  tlBar.setAttribute("aria-label", "今日时段进度");
+  scheduleData.slots.forEach((slot, idx) => {
+    const isPast = isPastDay || (isToday && idx < currentClockIdx);
+    const isCur = slot.id === highlightSlotId;
+    const btn = document.createElement("button");
+    btn.type = "button";
+    btn.className = `slot-tl-node${isPast ? " is-past" : isCur ? " is-current" : " is-upcoming"}${isPast && showPastSlots ? " is-expanded" : ""}`;
+    btn.title = isPast ? `${slot.label}（点击展开/收起）` : slot.label;
+    btn.setAttribute("aria-label", slot.label);
+    btn.innerHTML = `${solidIconSvg(SLOT_ICON_PATHS[slot.id] || SLOT_ICON_PATHS.afternoon)}<span class="slot-tl-dot"></span>`;
+    if (isPast) {
+      btn.addEventListener("click", () => {
+        haptic("selection");
+        showPastSlots = !showPastSlots;
+        renderToday();
+      });
     }
+    tlBar.appendChild(btn);
+  });
+  stream.appendChild(tlBar);
+
+  if (pastSlots.length > 0 && showPastSlots) {
+    const wrap = document.createElement("div");
+    wrap.className = "past-slots-wrap";
+    for (const slot of pastSlots) {
+      wrap.appendChild(buildPastSlotRow(slot, dayTemplate));
+    }
+    stream.appendChild(wrap);
   }
 
   for (const slot of activeSlots) {
@@ -960,11 +1005,7 @@ function buildActiveSlotRow(slot, dayTemplate, bjNow, isHighlight, highlightSlot
     itemsHtml = `<ul class="slot-tasks">${remRowsHtml}${customRowsHtml}</ul>`;
   } else if (!hasCourses) {
     const emptyTitle = isHighlight ? (slot.id === "lunch" ? "午饭去哪吃？" : "自由行动") : (slot.id === "lunch" ? "午饭时段" : "自由时段");
-    const emptySub = isHighlight ? "从地图挑一个据点，或直接加几项安排" : "";
-    itemsHtml = `
-      <div class="slot-content">${escapeHtml(emptyTitle)}</div>
-      ${emptySub ? `<div class="slot-sub">${escapeHtml(emptySub)}</div>` : ""}
-    `;
+    itemsHtml = `<div class="slot-content">${escapeHtml(emptyTitle)}</div>`;
   }
 
   // Inline quick-add form if open on this slot
@@ -1059,6 +1100,16 @@ function buildActiveSlotRow(slot, dayTemplate, bjNow, isHighlight, highlightSlot
       inlineAddingSlotId = null;
       renderToday();
     });
+  }
+
+  if (isHighlight) {
+    const wmSticker = slot.id === "lunch" ? "canteen" : slot.id === "evening" ? "cafe-nightdesk" : "street";
+    const wmImg = document.createElement("img");
+    wmImg.className = "slot-ribbon-watermark";
+    wmImg.src = `./assets/landmarks/${wmSticker}.png`;
+    wmImg.alt = "";
+    wmImg.setAttribute("aria-hidden", "true");
+    row.prepend(wmImg);
   }
 
   return row;
@@ -1644,14 +1695,21 @@ function renderStatus() {
   const grid = document.getElementById("stat-levels-grid");
   grid.innerHTML = "";
   for (const item of levelInfos) {
+    const filled = Math.max(0, Math.min(10, Math.round((item.into / Math.max(1, item.need)) * 10)));
+    const isMax = filled >= 10;
+    const segsHtml = Array.from({ length: 10 }, (_, idx) => {
+      const cls = idx < filled ? (isMax ? "stat-seg is-max" : "stat-seg is-filled") : "stat-seg";
+      return `<span class="${cls}"></span>`;
+    }).join("");
     const div = document.createElement("div");
     div.className = "stat-level-item";
     div.innerHTML = `
-      <span class="stat-level-name">${escapeHtml(item.label)}</span>
-      <span class="stat-level-meta">
-        <span class="stat-level-lv">Lv.${item.lv}</span>
-        <span class="stat-level-xp">${item.into}/${item.need}</span>
+      <span class="stat-level-head">
+        ${solidIconSvg(STAT_ICON_PATHS[item.id] || STAT_ICON_PATHS.study, "stat-icon-svg")}
+        <span class="stat-level-name">${escapeHtml(item.label)}</span>
       </span>
+      <span class="stat-seg-track" aria-label="${escapeHtml(item.label)} ${item.into}/${item.need}">${segsHtml}</span>
+      <span class="stat-level-lv">LV.${item.lv}</span>
     `;
     grid.appendChild(div);
   }
@@ -1690,6 +1748,20 @@ function renderStatus() {
         ? (q.archivedAt ? `${q.archivedAt} 归档` : "已归档")
         : (!isSingle ? `${q.subtasks.length} 项细分` : "");
 
+      const r = 13;
+      const circ = 2 * Math.PI * r;
+      const offset = circ * (1 - Math.min(100, Math.max(0, pct)) / 100);
+      const ringColor = isArchived ? "#727280" : "#E60012";
+      const miniRingHtml = `
+        <svg class="quest-mini-ring" viewBox="0 0 34 34" aria-label="${pct}%">
+          <circle cx="17" cy="17" r="${r}" fill="none" stroke="#23232D" stroke-width="3.5" />
+          <circle cx="17" cy="17" r="${r}" fill="none" stroke="${ringColor}" stroke-width="3.5"
+            stroke-dasharray="${circ.toFixed(1)}" stroke-dashoffset="${offset.toFixed(1)}"
+            transform="rotate(-90 17 17)" />
+          <text x="17" y="20" text-anchor="middle" fill="#FFFFFF" font-size="9" font-weight="900">${pct}</text>
+        </svg>
+      `;
+
       const li = document.createElement("li");
       li.className = `quest-item${isArchived ? " is-archived" : ""}`;
       li.innerHTML = `
@@ -1699,7 +1771,7 @@ function renderStatus() {
             ${subHint ? `<span class="quest-subcount">${escapeHtml(subHint)}</span>` : ""}
           </div>
           <div class="quest-right">
-            <span class="quest-count">${rightMetric}</span>
+            ${isSingle && !isArchived ? `<span class="quest-count">${rightMetric}</span>` : miniRingHtml}
             ${isSingle && !isArchived ? `<button type="button" class="quest-step-btn" aria-label="${escapeHtml(q.title)} 进度加一">+1</button>` : ""}
             <span class="quest-chevron">›</span>
           </div>
@@ -1722,7 +1794,7 @@ function renderStatus() {
   const logEl = document.getElementById("activity-log");
   logEl.innerHTML = "";
   if (appState.logs.length === 0) {
-    logEl.innerHTML = `<li class="log-empty">还没有成长足迹，完成后会自动记在这里。</li>`;
+    logEl.innerHTML = `<li class="log-empty-art"><img src="./assets/landmarks/explore-rooftop.png" alt="" /><span>完成任意行动后点亮足迹</span></li>`;
     return;
   }
 
@@ -2193,6 +2265,8 @@ function renderPalaceView() {
       const diff = computeDaysDiff(todayKey, p.targetDate);
       const daysLabel = diff > 0 ? `${diff}天` : diff === 0 ? "今天" : "已到期";
       const daysClass = diff < 0 ? "palace-days is-overdue" : "palace-days";
+      const remTicks = diff <= 0 ? 0 : Math.max(1, Math.min(10, Math.ceil((diff / 30) * 10)));
+      const meterHtml = Array.from({ length: 10 }, (_, idx) => `<span class="palace-meter-tick${idx >= 10 - remTicks ? " is-left" : ""}"></span>`).join("");
       const li = document.createElement("li");
       li.className = "palace-item";
       li.innerHTML = `
@@ -2200,7 +2274,7 @@ function renderPalaceView() {
           <span class="${daysClass}">${escapeHtml(daysLabel)}</span>
           <div class="palace-info">
             <span class="palace-title">${escapeHtml(p.title)}</span>
-            <span class="palace-date">${escapeHtml(p.targetDate)}</span>
+            <span class="palace-meter" aria-label="${escapeHtml(p.targetDate)}">${meterHtml}</span>
           </div>
         </div>
         <div class="palace-actions">
@@ -2792,16 +2866,20 @@ function renderSettings() {
       : "BACKUP";
   }
 
-  // Update Home menu summaries
+  // Update Home menu summaries (status dot + short alias, zero raw technical URLs)
   const active = getActiveAIProfile();
   const apiSum = document.getElementById("sys-api-summary");
+  const apiDot = document.getElementById("sys-api-dot");
+  const isApiReady = Boolean(active?.hasApiKey && active?.model);
+  if (apiDot) apiDot.classList.toggle("is-ready", isApiReady);
   if (apiSum) {
-    if (active?.hasApiKey && active?.model) {
-      apiSum.textContent = `${active.name} · ${active.model}`;
+    if (isApiReady) {
+      const shortName = String(active.name || "已连接").replace(/\.[a-z0-9.-]+$/i, "").slice(0, 10);
+      apiSum.textContent = shortName || "已连接";
     } else if (active?.hasApiKey) {
-      apiSum.textContent = `${active.name} · 待选模型`;
+      apiSum.textContent = "待选模型";
     } else {
-      apiSum.textContent = "未配置";
+      apiSum.textContent = "未连接";
     }
   }
   const iosBtn = document.getElementById("sys-go-ios");
@@ -3006,7 +3084,62 @@ function acceptSnsProposal(msgId, proposalId) {
   }
 }
 
-function buildAiTurnElement({ lines, time, isError, isThinking, showAvatar = true, proposals = [], msgId = "", extraChips = [] }) {
+function buildReviewVisualPayload() {
+  const recentMap = getRecent14DayStats();
+  return {
+    type: "review",
+    stats: STAT_META.map((s) => ({
+      id: s.id,
+      label: s.label,
+      gain: Number(recentMap[s.id] || 0)
+    }))
+  };
+}
+
+function renderSnsReviewVisualHtml(visual) {
+  if (!visual || visual.type !== "review" || !Array.isArray(visual.stats)) return "";
+  const values = visual.stats.map((s) => s.gain || 0);
+  const maxVal = Math.max(8, ...values);
+  const cx = 51;
+  const cy = 46;
+  const maxR = 32;
+  const pt = (idx, r) => {
+    const a = (-90 + idx * 72) * (Math.PI / 180);
+    return `${(cx + r * Math.cos(a)).toFixed(1)},${(cy + r * Math.sin(a)).toFixed(1)}`;
+  };
+  const outer = STAT_META.map((_, i) => pt(i, maxR)).join(" ");
+  const inner = STAT_META.map((_, i) => pt(i, maxR * 0.5)).join(" ");
+  const dataPts = values.map((v, i) => pt(i, maxR * Math.max(0.22, v / maxVal))).join(" ");
+  const spokes = STAT_META.map((_, i) => {
+    const [x2, y2] = pt(i, maxR).split(",");
+    return `<line x1="${cx}" y1="${cy}" x2="${x2}" y2="${y2}" stroke="#D6D6E0" stroke-width="1"/>`;
+  }).join("");
+
+  const barsHtml = visual.stats.map((s) => {
+    const pct = Math.max(8, Math.round((s.gain / maxVal) * 100));
+    return `
+      <div class="sns-review-bar-row">
+        ${solidIconSvg(STAT_ICON_PATHS[s.id] || STAT_ICON_PATHS.study)}
+        <span class="sns-review-bar-track"><span class="sns-review-bar-fill" style="width:${pct}%"></span></span>
+        <span class="sns-review-bar-val">+${s.gain}</span>
+      </div>
+    `;
+  }).join("");
+
+  return `
+    <div class="sns-review-visual">
+      <svg class="sns-mini-radar" viewBox="0 0 102 90" aria-label="近14天五维图形">
+        <polygon points="${outer}" fill="none" stroke="#181820" stroke-width="1.5"/>
+        <polygon points="${inner}" fill="none" stroke="#D6D6E0" stroke-width="1"/>
+        ${spokes}
+        <polygon points="${dataPts}" fill="#E60012" fill-opacity="0.88"/>
+      </svg>
+      <div class="sns-review-bars">${barsHtml}</div>
+    </div>
+  `;
+}
+
+function buildAiTurnElement({ lines, time, isError, isThinking, showAvatar = true, proposals = [], msgId = "", extraChips = [], visual = null, isOffline = false }) {
   const turn = document.createElement("article");
   turn.className = "sns-turn sns-turn-ai";
 
@@ -3026,7 +3159,9 @@ function buildAiTurnElement({ lines, time, isError, isThinking, showAvatar = tru
     if (isError || isThinking) {
       bubble.textContent = line;
     } else {
-      bubble.innerHTML = renderSafeMarkdown(line);
+      const visualHtml = first && visual ? renderSnsReviewVisualHtml(visual) : "";
+      const offlineHtml = idx === lines.length - 1 && isOffline ? `<span class="sns-offline-tag">离线预览</span>` : "";
+      bubble.innerHTML = `${visualHtml}${renderSafeMarkdown(line)}${offlineHtml}`;
     }
 
     row.appendChild(avatarSlot);
@@ -3148,7 +3283,9 @@ function renderSns(scrollToBottom = false) {
           isError: Boolean(msg.isError),
           showAvatar,
           proposals: Array.isArray(msg.proposals) ? msg.proposals : [],
-          msgId: msg.id
+          msgId: msg.id,
+          visual: msg.visual || null,
+          isOffline: Boolean(msg.isOffline)
         }));
       }
       prevRole = msg.role;
@@ -3170,11 +3307,11 @@ function renderSns(scrollToBottom = false) {
   }
 }
 
-function runSnsDemo(promptText) {
+function runSnsDemo(promptText, options = {}) {
   const bjNow = getBeijingNow();
   const timeStr = formatBeijingHHMM(bjNow);
   const snapshot = buildSnsContextSnapshot();
-  const demo = buildLocalDemoResponse(promptText, snapshot);
+  const demo = buildLocalDemoResponse(options.apiContent || promptText, snapshot);
   const activeThread = getActiveSnsThread();
 
   activeThread.messages.push({
@@ -3188,6 +3325,8 @@ function runSnsDemo(promptText) {
     role: "assistant",
     content: demo.reply,
     proposals: demo.proposals,
+    visual: options.reviewVisual ? buildReviewVisualPayload() : null,
+    isOffline: Boolean(demo.isOffline),
     time: timeStr
   });
   persistActiveSnsThread();
@@ -3195,13 +3334,13 @@ function runSnsDemo(promptText) {
   renderSns(true);
 }
 
-async function sendSnsMessage(rawText) {
+async function sendSnsMessage(rawText, options = {}) {
   const text = String(rawText || "").trim();
   if (!text || isSnsBusy) return;
 
   const activeProfile = getActiveAIProfile();
   if (!activeProfile?.hasApiKey) {
-    runSnsDemo(text);
+    runSnsDemo(text, options);
     return;
   }
   if (!activeProfile?.model) {
@@ -3230,6 +3369,12 @@ async function sendSnsMessage(rawText) {
   const snapshot = buildSnsContextSnapshot();
   const systemPrompt = buildNaviSystemPrompt(snapshot);
   const bounded = buildBoundedContextMessages(activeThread.messages);
+  if (options.apiContent && bounded.messages.length > 0) {
+    bounded.messages[bounded.messages.length - 1] = {
+      role: "user",
+      content: options.apiContent
+    };
+  }
 
   const res = await aiClient.chat({
     systemPrompt,
@@ -3244,6 +3389,7 @@ async function sendSnsMessage(rawText) {
       role: "assistant",
       content: res.reply,
       proposals: res.proposals || [],
+      visual: options.reviewVisual ? buildReviewVisualPayload() : null,
       time: replyTime
     });
     haptic("medium");
@@ -3269,10 +3415,11 @@ function triggerNaviPhaseReview(focusTitle = "") {
     startNewSnsThread();
   }
   switchView("sns");
-  const promptText = focusTitle
+  const displayText = focusTitle ? `刚攻克「${focusTitle}」，做一次阶段复盘` : "做一次阶段复盘";
+  const apiContent = focusTitle
     ? `刚攻克完「${focusTitle}」，帮我结合近 7 天的行动足迹、五维变化、进行中的长期委托和接下来的考试倒计时，做一次轻松有鼓励感的阶段复盘，并只给我 1~2 个低认知负荷的下一步建议。`
     : "帮我结合近 7 天的行动足迹、五维变化、进行中的长期委托和接下来的考试倒计时，做一次本周阶段复盘，总结我做到了哪些推进，再只给 1~2 个低认知负荷的下一步建议。";
-  sendSnsMessage(promptText);
+  sendSnsMessage(displayText, { apiContent, reviewVisual: true });
 }
 
 /* ==========================================================================

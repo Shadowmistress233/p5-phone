@@ -175,6 +175,108 @@ a {
   transform: scale(0.97);
 }
 
+/* Minimal 10-tick countdown urgency ruler beneath top-right exam title */
+.countdown-ruler {
+  margin-top: 6px;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  height: 10px;
+}
+
+.countdown-tick {
+  width: 3px;
+  height: 7px;
+  background: rgba(255, 255, 255, 0.25);
+  transform: skewX(-14deg);
+}
+
+.countdown-tick.is-remaining {
+  background: var(--red);
+  height: 9px;
+}
+
+.countdown-tick.is-now {
+  background: var(--yellow);
+  height: 11px;
+  width: 3.5px;
+}
+
+/* 4-Slot Solid Icon Timeline Bar (replaces verbose "已过 2 个时段" text) */
+.slot-timeline-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 2px 24px 10px;
+  position: relative;
+}
+
+.slot-timeline-bar::before {
+  content: "";
+  position: absolute;
+  left: 44px;
+  right: 44px;
+  top: 50%;
+  height: 2px;
+  margin-top: -5px;
+  background: #1E1E28;
+  pointer-events: none;
+}
+
+.slot-tl-node {
+  position: relative;
+  z-index: 1;
+  display: inline-flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 5px;
+  padding: 4px 10px;
+  background: var(--bg);
+  color: var(--fg-muted);
+  transition: color 0.14s ease, transform 0.14s ease;
+}
+
+.slot-tl-node svg {
+  width: 22px;
+  height: 22px;
+  display: block;
+}
+
+.slot-tl-node.is-past {
+  color: #464654;
+}
+
+.slot-tl-node.is-past.is-expanded {
+  color: var(--fg-dim);
+}
+
+.slot-tl-node.is-current {
+  color: var(--red);
+}
+
+.slot-tl-node.is-upcoming {
+  color: var(--fg);
+}
+
+.slot-tl-dot {
+  width: 5px;
+  height: 5px;
+  transform: rotate(45deg);
+  background: transparent;
+}
+
+.slot-tl-node.is-current .slot-tl-dot {
+  background: var(--red);
+}
+
+.slot-tl-node.is-past .slot-tl-dot {
+  background: #363642;
+}
+
+.slot-tl-node.is-past.is-expanded .slot-tl-dot {
+  background: var(--fg);
+}
+
 .countdown-num-row {
   display: flex;
   align-items: baseline;
@@ -287,10 +389,38 @@ a {
 
 /* Active Current Slot: THE ONE DOMINANT RED SLASH ON THIS SCREEN */
 .slot-row.is-current {
+  position: relative;
+  overflow: hidden;
   padding: 26px 24px 28px;
   background: var(--red);
   clip-path: polygon(0 8%, 100% 0%, 100% 92%, 0% 100%);
   color: var(--fg);
+}
+
+.slot-ribbon-watermark {
+  position: absolute;
+  right: 12px;
+  bottom: 12px;
+  width: 126px;
+  height: auto;
+  opacity: 0.24;
+  mix-blend-mode: multiply;
+  pointer-events: none;
+  z-index: 0;
+}
+
+.slot-row.is-current > *:not(.slot-ribbon-watermark) {
+  position: relative;
+  z-index: 1;
+}
+
+.slot-act-icon {
+  width: 15px;
+  height: 15px;
+  display: inline-block;
+  vertical-align: -2px;
+  margin-right: 5px;
+  flex-shrink: 0;
 }
 
 .slot-row.is-current .slot-top {
@@ -1372,45 +1502,97 @@ a {
   overflow: visible;
 }
 
-/* Frameless Permanent Level Readout — Clean Single Column (no orphan 5th item) */
+/* Graphic 10-Segment Skewed Bars for 5 Stats */
 .stat-levels-grid {
   display: flex;
   flex-direction: column;
-  gap: 10px;
+  gap: 12px;
 }
 
 .stat-level-item {
-  display: flex;
-  align-items: baseline;
-  justify-content: space-between;
+  display: grid;
+  grid-template-columns: 76px 1fr 42px;
+  align-items: center;
   gap: 12px;
+}
+
+.stat-level-head {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+
+.stat-icon-svg {
+  width: 18px;
+  height: 18px;
+  color: var(--fg);
+  flex-shrink: 0;
 }
 
 .stat-level-name {
   font-size: 15px;
   font-weight: 900;
   color: var(--fg);
+  letter-spacing: 0.04em;
 }
 
-.stat-level-meta {
-  display: inline-flex;
-  align-items: baseline;
-  gap: 10px;
+.stat-seg-track {
+  display: grid;
+  grid-template-columns: repeat(10, 1fr);
+  gap: 4px;
+  height: 10px;
+}
+
+.stat-seg {
+  background: #20202A;
+  transform: skewX(-16deg);
+}
+
+.stat-seg.is-filled {
+  background: var(--red);
+}
+
+.stat-seg.is-max {
+  background: var(--fg);
 }
 
 .stat-level-lv {
   font-family: var(--font-display);
-  font-size: 17px;
+  font-size: 19px;
+  line-height: 1;
+  letter-spacing: 0.04em;
   color: var(--fg);
-  letter-spacing: 0.03em;
+  text-align: right;
 }
 
-.stat-level-xp {
-  font-size: 13px;
+/* Mini SVG Ring in Quest List */
+.quest-mini-ring {
+  width: 34px;
+  height: 34px;
+  flex-shrink: 0;
+  display: block;
+}
+
+.log-empty-art {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  padding: 10px 0;
+  list-style: none;
+}
+
+.log-empty-art img {
+  width: 58px;
+  height: 58px;
+  object-fit: contain;
+  opacity: 0.65;
+}
+
+.log-empty-art span {
+  font-size: 14px;
   font-weight: 700;
-  color: var(--fg-dim);
-  min-width: 44px;
-  text-align: right;
+  color: var(--fg-muted);
 }
 
 .section-heading {
@@ -2157,10 +2339,37 @@ a {
   align-items: center;
   justify-content: space-between;
   gap: 14px;
-  padding: 20px 0;
+  padding: 16px 0;
   border-bottom: 1px solid #1E1E27;
   text-align: left;
   cursor: pointer;
+}
+
+.sys-menu-left {
+  display: inline-flex;
+  align-items: center;
+  gap: 14px;
+  min-width: 0;
+}
+
+.sys-menu-art {
+  width: 44px;
+  height: 44px;
+  object-fit: contain;
+  flex-shrink: 0;
+  display: block;
+}
+
+.sys-status-dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 999px;
+  background: var(--red);
+  flex-shrink: 0;
+}
+
+.sys-status-dot.is-ready {
+  background: #2FD668;
 }
 
 .sys-menu-item:last-child {
@@ -2296,8 +2505,60 @@ a {
    SUB-VIEW: PALACE / EXAM COUNTDOWN QUEUE
    ========================================================================== */
 .view-palace {
-  padding: calc(env(safe-area-inset-top, 16px) + 18px) 24px 36px;
+  position: relative;
+  min-height: 100%;
+  overflow-x: hidden;
+  padding: calc(env(safe-area-inset-top, 16px) + 18px) 24px 120px;
   gap: 24px;
+}
+
+.view-palace > *:not(.palace-bg-art) {
+  position: relative;
+  z-index: 1;
+}
+
+.palace-bg-art {
+  position: fixed;
+  right: 14px;
+  bottom: calc(var(--nav-total) + 14px);
+  width: 156px;
+  height: auto;
+  opacity: 0.16;
+  pointer-events: none;
+  z-index: 0;
+}
+
+.palace-meter {
+  margin-top: 5px;
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  height: 6px;
+}
+
+.palace-meter-tick {
+  width: 10px;
+  height: 5px;
+  background: #23232D;
+  transform: skewX(-16deg);
+}
+
+.palace-meter-tick.is-left {
+  background: var(--red);
+}
+
+.palace-icon-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-size: 13px;
+  font-weight: 800;
+  color: var(--fg);
+}
+
+.palace-icon-btn svg {
+  width: 15px;
+  height: 15px;
 }
 
 .palace-hero {
@@ -2890,6 +3151,73 @@ a {
 
 .sns-bubble-ai .md-heading:first-child {
   margin-top: 0;
+}
+
+/* Visual Phase Review Card inside Navi Bubble (Mini Radar + 5 Stat Bars) */
+.sns-review-visual {
+  display: grid;
+  grid-template-columns: 102px 1fr;
+  align-items: center;
+  gap: 10px;
+  padding-bottom: 10px;
+  margin-bottom: 10px;
+  border-bottom: 1.5px solid #E5E5EC;
+}
+
+.sns-mini-radar {
+  width: 102px;
+  height: 90px;
+  display: block;
+  overflow: visible;
+}
+
+.sns-review-bars {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+
+.sns-review-bar-row {
+  display: grid;
+  grid-template-columns: 14px 1fr 26px;
+  align-items: center;
+  gap: 6px;
+}
+
+.sns-review-bar-row svg {
+  width: 14px;
+  height: 14px;
+  color: #0B0B0F;
+}
+
+.sns-review-bar-track {
+  display: block;
+  height: 7px;
+  background: #E7E7EE;
+  transform: skewX(-16deg);
+  overflow: hidden;
+}
+
+.sns-review-bar-fill {
+  display: block;
+  height: 100%;
+  background: var(--red);
+}
+
+.sns-review-bar-val {
+  font-family: var(--font-display);
+  font-size: 12px;
+  color: #0B0B0F;
+  text-align: right;
+}
+
+.sns-offline-tag {
+  display: inline-block;
+  margin-top: 8px;
+  font-size: 11px;
+  font-weight: 700;
+  color: #727280;
+  letter-spacing: 0.06em;
 }
 
 .sns-row-ai.has-tail .sns-bubble-ai::before {

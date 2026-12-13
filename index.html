@@ -33,6 +33,7 @@
               <span class="countdown-unit">天</span>
             </div>
             <div id="countdown-title" class="countdown-label">英语六级</div>
+            <div id="countdown-ruler" class="countdown-ruler" aria-hidden="true"></div>
           </button>
           <div class="date-nav">
             <button type="button" id="btn-prev-day" class="text-btn" aria-label="前一天">‹</button>
@@ -230,39 +231,52 @@
         <h1 class="giant-title">设置</h1>
         <nav class="sys-menu-list" aria-label="设置菜单">
           <button type="button" id="sys-go-api" class="sys-menu-item">
-            <span class="sys-menu-title">Navi 接口</span>
+            <span class="sys-menu-left">
+              <img class="sys-menu-art" src="./assets/landmarks/study-cslab.png" alt="" aria-hidden="true" />
+              <span class="sys-menu-title">Navi 接口</span>
+            </span>
             <span class="sys-menu-right">
+              <span id="sys-api-dot" class="sys-status-dot" aria-hidden="true"></span>
               <span id="sys-api-summary" class="sys-menu-sub">未配置</span>
               <span class="sys-menu-arrow">›</span>
             </span>
           </button>
 
           <label class="sys-menu-item">
-            <span class="sys-menu-title">Navi 头像</span>
+            <span class="sys-menu-left">
+              <img class="sys-menu-art sys-avatar-thumb" src="./assets/navi-avatar.png" alt="" aria-hidden="true" />
+              <span class="sys-menu-title">Navi 头像</span>
+            </span>
             <span class="sys-menu-right">
-              <span class="sys-menu-sub">从相册更换</span>
+              <span class="sys-menu-sub">更换</span>
               <span class="sys-menu-arrow">›</span>
             </span>
             <input type="file" id="input-navi-avatar" accept="image/*" hidden />
           </label>
 
           <button type="button" id="sys-go-ios" class="sys-menu-item is-hidden">
-            <span class="sys-menu-title">系统联动</span>
+            <span class="sys-menu-left">
+              <img class="sys-menu-art" src="./assets/landmarks/transit-metro.png" alt="" aria-hidden="true" />
+              <span class="sys-menu-title">系统联动</span>
+            </span>
             <span class="sys-menu-right">
-              <span id="sys-ios-summary" class="sys-menu-sub">日历 / 提醒 / 通知</span>
+              <span id="sys-ios-summary" class="sys-menu-sub">日历 / 提醒</span>
               <span class="sys-menu-arrow">›</span>
             </span>
           </button>
 
           <button type="button" id="sys-go-backup" class="sys-menu-item">
-            <span class="sys-menu-title">数据备份</span>
+            <span class="sys-menu-left">
+              <img class="sys-menu-art" src="./assets/landmarks/life-parcel.png" alt="" aria-hidden="true" />
+              <span class="sys-menu-title">数据备份</span>
+            </span>
             <span class="sys-menu-right">
               <span class="sys-menu-sub">导出 / 导入</span>
               <span class="sys-menu-arrow">›</span>
             </span>
           </button>
         </nav>
-        <div class="sys-version-foot">P5 Phone · v1.1.0</div>
+        <div class="sys-version-foot">P5 Phone · v1.2.0</div>
       </div>
 
       <!-- LEVEL 2A: NAVI API PROFILES LIST -->
@@ -358,8 +372,9 @@
 
       <div class="palace-hero">
         <h1 class="giant-title">目标与考试</h1>
-        <p class="palace-sub">主页右上角会自动挂上最近的一场，考完点 CLEAR 归档顺延下一场。</p>
       </div>
+
+      <img class="palace-bg-art" src="./assets/landmarks/study-hall.png" alt="" aria-hidden="true" />
 
       <form id="palace-add-form" class="palace-add-form">
         <div class="palace-add-row">
