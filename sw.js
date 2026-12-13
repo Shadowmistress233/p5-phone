@@ -1,4 +1,4 @@
-const CACHE_NAME = "p5-phone-v18";
+const CACHE_NAME = "p5-phone-v19";
 const ASSETS = [
   "./",
   "./index.html",
@@ -20,6 +20,7 @@ const ASSETS = [
   "./assets/landmarks/street.png",
   "./data/schedule.json",
   "./data/locations.json",
+  "./data/landmarks-catalog.json",
   "./data/quests.json"
 ];
 

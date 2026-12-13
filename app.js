@@ -1,4 +1,4 @@
-import { renderMapSvg, resetMapCamera } from "./map-svg.js";
+import { renderMapSvg, resetMapCamera, getMapViewportCenterWorld } from "./map-svg.js";
 import {
   DEFAULT_PROVIDER_URLS,
   MAX_CONTEXT_MESSAGES,
@@ -54,6 +54,8 @@ const DEFAULT_STATE = {
   schemaVersion: 4,
   stats: { study: 6, engineering: 8, fitness: 2, explore: 4, life: 4 },
   visits: { dorm: 1, "academic-ab": 1 },
+  // User-editable unlocked map locations (seeded from locations.json)
+  locations: null,
   // User-editable map options per locationId (seeded from locations.json)
   locationActivities: null,
   // User-editable quests (seeded from quests.json)
@@ -65,6 +67,8 @@ const DEFAULT_STATE = {
 
 let scheduleData = null;
 let locationsData = null;
+let landmarksCatalog = null;
+let landmarkSizesMap = {};
 let questsData = null;
 let appState = loadState();
 let currentView = "today";
@@ -78,10 +82,21 @@ let pendingSlotId = null;
 let showPastSlots = false;
 let inlineAddingSlotId = null;
 
-// Map option editor state
+// Map option, unlock & icon editor state
 let isAddingLocationOpt = false;
 let isManagingLocationOpts = false;
+let isPickingSheetIcon = false;
+let sheetIconCategory = "food";
+let deleteLocationArmed = false;
 let newOptStat = "";
+
+let isUnlockingLocation = false;
+let unlockCoords = null;
+let unlockRegion = "campus";
+let unlockIconCategory = "food";
+let unlockSelectedSticker = "food-burger";
+let justUnlockedLocationId = null;
+let justUnlockedTimer = null;
 
 // Quest subpage state
 let showArchivedQuests = false;
@@ -296,6 +311,7 @@ function loadState() {
       ...structuredClone(DEFAULT_STATE),
       stats: { ...DEFAULT_STATE.stats, ...(parsed.stats || {}) },
       visits: { ...DEFAULT_STATE.visits, ...(parsed.visits || {}) },
+      locations: Array.isArray(parsed.locations) ? parsed.locations : null,
       locationActivities: fromLegacy ? null : (parsed.locationActivities || null),
       quests: Array.isArray(parsed.quests) ? parsed.quests : null,
       days: fromLegacy ? {} : (parsed.days || {}),
@@ -309,6 +325,13 @@ function loadState() {
 function saveState() {
   localStorage.setItem(STORAGE_KEY, JSON.stringify(appState));
   pushNativeStateMirror();
+}
+
+function getLocations() {
+  if (!Array.isArray(appState.locations)) {
+    appState.locations = structuredClone(locationsData?.locations || []);
+  }
+  return appState.locations;
 }
 
 function pushNativeStateMirror() {
@@ -329,7 +352,7 @@ function pushNativeStateMirror() {
         unit: s.unit || ""
       }))
     })),
-    locations: locationsData.locations
+    locations: getLocations()
       .filter((l) => l.unlocked)
       .map((l) => ({ id: l.id, name: l.name }))
   });
@@ -520,7 +543,7 @@ function ensureLocationActivities() {
   if (!appState.locationActivities || typeof appState.locationActivities !== "object") {
     appState.locationActivities = {};
   }
-  for (const loc of locationsData.locations) {
+  for (const loc of getLocations()) {
     if (!Array.isArray(appState.locationActivities[loc.id])) {
       appState.locationActivities[loc.id] = structuredClone(loc.activities || []);
     }
@@ -1097,13 +1120,56 @@ function removeSlotItem(slotId, itemId) {
 }
 
 /* ==========================================================================
-   VIEW 2: FULL-BLEED MAP & USER-EDITABLE LOCATION OPTIONS
+   VIEW 2: FULL-BLEED MAP, 68-STICKER UNLOCK FLOW & METRO EXTENSION
    ========================================================================== */
+function renderStickerCatalogPicker({ catsHostId, gridHostId, activeCat, selectedStickerId, onCatChange, onPickSticker }) {
+  const catsHost = document.getElementById(catsHostId);
+  const gridHost = document.getElementById(gridHostId);
+  if (!catsHost || !gridHost || !landmarksCatalog) return;
+
+  const categories = landmarksCatalog.categories || [];
+  const items = landmarksCatalog.items || [];
+  const currentCat = categories.some((c) => c.id === activeCat) ? activeCat : (categories[0]?.id || "food");
+
+  catsHost.innerHTML = "";
+  for (const cat of categories) {
+    const btn = document.createElement("button");
+    btn.type = "button";
+    btn.dataset.cat = cat.id;
+    btn.className = `sticker-cat-btn${cat.id === currentCat ? " is-active" : ""}`;
+    btn.textContent = cat.name;
+    btn.addEventListener("click", () => {
+      haptic("selection");
+      onCatChange(cat.id);
+    });
+    catsHost.appendChild(btn);
+  }
+
+  gridHost.innerHTML = "";
+  const visible = items.filter((it) => it.category === currentCat);
+  for (const it of visible) {
+    const btn = document.createElement("button");
+    btn.type = "button";
+    btn.dataset.sticker = it.id;
+    btn.className = `sticker-cell${it.id === selectedStickerId ? " is-picked" : ""}`;
+    btn.innerHTML = `
+      <img src="./assets/landmarks/${escapeHtml(it.id)}.png" alt="${escapeHtml(it.name)}" decoding="async" />
+      <span>${escapeHtml(it.name)}</span>
+    `;
+    btn.addEventListener("click", () => {
+      haptic("selection");
+      onPickSticker(it.id);
+    });
+    gridHost.appendChild(btn);
+  }
+}
+
 function renderMap() {
+  const locs = getLocations();
   const campusRegion = locationsData.regions.find((r) => r.id === "campus");
   const aroundRegion = locationsData.regions.find((r) => r.id === "around");
-  const campusUnlocked = locationsData.locations.filter((l) => l.regionId === "campus" && l.unlocked).length;
-  const aroundUnlocked = locationsData.locations.filter((l) => l.regionId === "around" && l.unlocked).length;
+  const campusUnlocked = locs.filter((l) => l.regionId === "campus" && l.unlocked).length;
+  const aroundUnlocked = locs.filter((l) => l.regionId === "around" && l.unlocked).length;
 
   const campusPct = campusRegion ? Math.min(100, Math.round((campusUnlocked / campusRegion.targetCount) * 100)) : 0;
   const aroundPct = aroundRegion ? Math.min(100, Math.round((aroundUnlocked / aroundRegion.targetCount) * 100)) : 0;
@@ -1111,15 +1177,24 @@ function renderMap() {
   document.getElementById("explore-campus-pct").textContent = `${campusPct}%`;
   document.getElementById("explore-around-pct").textContent = `${aroundPct}%`;
 
+  document.getElementById("map-place-banner")?.classList.toggle("is-hidden", !isUnlockingLocation);
+  document.querySelector(".map-hud-right")?.classList.toggle("is-hidden", isUnlockingLocation);
+  document.querySelector(".map-hud-top")?.classList.toggle("is-hidden", isUnlockingLocation);
+
   const wrap = document.getElementById("map-canvas-wrap");
   renderMapSvg(wrap, {
-    locations: locationsData.locations,
+    locations: locs,
     selectedId: selectedLocationId,
+    justUnlockedId: justUnlockedLocationId,
+    placingCoords: isUnlockingLocation ? unlockCoords : null,
+    catalogSizes: landmarkSizesMap,
     onSelect: (id) => {
       haptic("light");
       selectedLocationId = id;
       isAddingLocationOpt = false;
       isManagingLocationOpts = false;
+      isPickingSheetIcon = false;
+      deleteLocationArmed = false;
       const acts = getLocationActivities(id);
       selectedActivityId = acts[0]?.id || null;
       renderMap();
@@ -1130,11 +1205,175 @@ function renderMap() {
       selectedActivityId = null;
       isAddingLocationOpt = false;
       isManagingLocationOpts = false;
+      isPickingSheetIcon = false;
+      deleteLocationArmed = false;
+      renderMap();
+    },
+    onPickCoords: (coords) => {
+      unlockCoords = coords;
+      haptic("light");
       renderMap();
     }
   });
 
   renderLocationSheet();
+  renderUnlockSheet();
+}
+
+function renderUnlockSheet() {
+  const sheet = document.getElementById("unlock-sheet");
+  if (!sheet) return;
+  if (!isUnlockingLocation) {
+    sheet.classList.remove("is-open");
+    sheet.setAttribute("aria-hidden", "true");
+    return;
+  }
+
+  sheet.querySelectorAll(".unlock-region-btn").forEach((btn) => {
+    btn.classList.toggle("is-picked", btn.dataset.region === unlockRegion);
+  });
+
+  renderStickerCatalogPicker({
+    catsHostId: "unlock-icon-cats",
+    gridHostId: "unlock-icon-grid",
+    activeCat: unlockIconCategory,
+    selectedStickerId: unlockSelectedSticker,
+    onCatChange: (catId) => {
+      unlockIconCategory = catId;
+      renderUnlockSheet();
+    },
+    onPickSticker: (stickerId) => {
+      unlockSelectedSticker = stickerId;
+      renderUnlockSheet();
+    }
+  });
+
+  sheet.classList.add("is-open");
+  sheet.setAttribute("aria-hidden", "false");
+}
+
+function startUnlockLocationMode() {
+  selectedLocationId = null;
+  selectedActivityId = null;
+  isAddingLocationOpt = false;
+  isManagingLocationOpts = false;
+  isPickingSheetIcon = false;
+  deleteLocationArmed = false;
+  isUnlockingLocation = true;
+  unlockCoords = getMapViewportCenterWorld(document.getElementById("map-canvas-wrap"));
+  unlockRegion = "campus";
+  unlockIconCategory = landmarksCatalog?.categories?.[0]?.id || "food";
+  const firstInCat = landmarksCatalog?.items?.find((i) => i.category === unlockIconCategory);
+  unlockSelectedSticker = firstInCat?.id || "food-burger";
+  const nameInput = document.getElementById("input-unlock-name");
+  if (nameInput) nameInput.value = "";
+  haptic("medium");
+  renderMap();
+}
+
+function cancelUnlockLocationMode() {
+  isUnlockingLocation = false;
+  unlockCoords = null;
+  renderMap();
+}
+
+function confirmUnlockLocation(ev) {
+  ev.preventDefault();
+  const input = document.getElementById("input-unlock-name");
+  const name = String(input?.value || "").trim();
+  if (!name) return;
+
+  const locs = getLocations();
+  const coords = unlockCoords || getMapViewportCenterWorld(document.getElementById("map-canvas-wrap"));
+
+  // Find nearest existing unlocked station for 0°/45°/90° metro branch extension
+  let parentId = "";
+  let bestDist = Infinity;
+  for (const existing of locs) {
+    if (!existing.unlocked) continue;
+    const d = Math.hypot(existing.coords.x - coords.x, existing.coords.y - coords.y);
+    if (d < bestDist) {
+      bestDist = d;
+      parentId = existing.id;
+    }
+  }
+
+  const newLoc = {
+    id: `loc-${Date.now().toString(36)}`,
+    name,
+    regionId: unlockRegion === "around" ? "around" : "campus",
+    unlocked: true,
+    coords: { x: coords.x, y: coords.y },
+    labelSide: coords.x > 460 ? "left" : "right",
+    landmark: unlockSelectedSticker || "explore-star",
+    parentId,
+    activities: [],
+    navQuery: `长沙 ${name}`
+  };
+
+  locs.push(newLoc);
+  ensureLocationActivities()[newLoc.id] = [];
+
+  // Reward +2 探索 XP for unlocking a new station!
+  const beforeLv = xpToLevelInfo(appState.stats.explore || 0).lv;
+  appState.stats.explore = (appState.stats.explore || 0) + 2;
+  const afterLv = xpToLevelInfo(appState.stats.explore).lv;
+  appState.logs.unshift({
+    date: getBeijingNow().dateKey,
+    slotId: "map",
+    locationName: name,
+    activityName: "解锁新据点",
+    stat: "explore",
+    points: 2
+  });
+  appState.logs = appState.logs.slice(0, 40);
+
+  isUnlockingLocation = false;
+  unlockCoords = null;
+  justUnlockedLocationId = newLoc.id;
+  selectedLocationId = null;
+  saveState();
+
+  haptic("heavy");
+  showToast("新据点解锁", name);
+  renderMap();
+
+  clearTimeout(justUnlockedTimer);
+  justUnlockedTimer = setTimeout(() => {
+    justUnlockedLocationId = null;
+    selectedLocationId = newLoc.id;
+    triggerStatNoteBurst("explore", 2, afterLv > beforeLv, afterLv, false);
+    if (currentView === "map") renderMap();
+  }, 1150);
+}
+
+function deleteSelectedLocation() {
+  const locs = getLocations();
+  const idx = locs.findIndex((l) => l.id === selectedLocationId);
+  if (idx === -1) return;
+
+  if (!deleteLocationArmed) {
+    deleteLocationArmed = true;
+    haptic("warning");
+    renderLocationSheet();
+    return;
+  }
+
+  const removed = locs[idx];
+  locs.splice(idx, 1);
+  if (appState.locationActivities) {
+    delete appState.locationActivities[removed.id];
+  }
+  selectedLocationId = null;
+  selectedActivityId = null;
+  isAddingLocationOpt = false;
+  isManagingLocationOpts = false;
+  isPickingSheetIcon = false;
+  deleteLocationArmed = false;
+  saveState();
+  haptic("medium");
+  renderMap();
+  showToast("已删除地点", removed.name);
 }
 
 function renderOptStatChips() {
@@ -1156,7 +1395,7 @@ function renderOptStatChips() {
 
 function renderLocationSheet() {
   const sheet = document.getElementById("location-sheet");
-  const loc = locationsData.locations.find((l) => l.id === selectedLocationId);
+  const loc = isUnlockingLocation ? null : getLocations().find((l) => l.id === selectedLocationId);
 
   if (!loc) {
     sheet.classList.remove("is-open");
@@ -1170,6 +1409,33 @@ function renderLocationSheet() {
 
   document.getElementById("sheet-title").textContent = loc.name;
   document.getElementById("sheet-meta").textContent = `${regionName} · 到访 ${visitCount} 次`;
+
+  const iconBtn = document.getElementById("btn-sheet-icon");
+  if (iconBtn) iconBtn.classList.toggle("is-active", isPickingSheetIcon);
+
+  const iconPickerWrap = document.getElementById("sheet-icon-picker");
+  if (iconPickerWrap) {
+    iconPickerWrap.classList.toggle("is-hidden", !isPickingSheetIcon);
+    if (isPickingSheetIcon) {
+      renderStickerCatalogPicker({
+        catsHostId: "sheet-icon-cats",
+        gridHostId: "sheet-icon-grid",
+        activeCat: sheetIconCategory,
+        selectedStickerId: loc.landmark,
+        onCatChange: (catId) => {
+          sheetIconCategory = catId;
+          renderLocationSheet();
+        },
+        onPickSticker: (stickerId) => {
+          loc.landmark = stickerId;
+          saveState();
+          haptic("medium");
+          renderMap();
+          showToast("已更换图标", loc.name);
+        }
+      });
+    }
+  }
 
   const manageBtn = document.getElementById("btn-sheet-manage");
   manageBtn.classList.toggle("is-hidden", acts.length === 0);
@@ -1242,6 +1508,12 @@ function renderLocationSheet() {
   goBtn.textContent = acts.length > 0 ? `加入「${targetSlotLabel}」` : "先添加选项";
   goBtn.disabled = acts.length === 0;
 
+  const delLocBtn = document.getElementById("btn-sheet-delete-loc");
+  if (delLocBtn) {
+    delLocBtn.textContent = deleteLocationArmed ? "确认删除？" : "删除";
+    delLocBtn.classList.toggle("is-confirming", deleteLocationArmed);
+  }
+
   const navLink = document.getElementById("btn-baidu-nav");
   if (loc.navQuery) {
     navLink.href = buildBaiduMapUrl(loc.navQuery);
@@ -1255,7 +1527,7 @@ function renderLocationSheet() {
 }
 
 function commitLocationAction() {
-  const loc = locationsData.locations.find((l) => l.id === selectedLocationId);
+  const loc = getLocations().find((l) => l.id === selectedLocationId);
   if (!loc) return;
   const acts = getLocationActivities(loc.id);
   const act = acts.find((a) => a.id === selectedActivityId) || acts[0];
@@ -1889,7 +2161,7 @@ function buildSnsContextSnapshot() {
     return `- ${q.title} (id:${q.id}, ${q.pct}%): ${subs}`;
   });
 
-  const locLines = locationsData.locations
+  const locLines = getLocations()
     .filter((l) => l.unlocked)
     .map((l) => {
       const opts = getLocationActivities(l.id).map((o) => o.name).join("、");
@@ -2468,7 +2740,7 @@ function acceptSnsProposal(msgId, proposalId) {
   }
 
   if (prop.type === "openMap") {
-    const loc = locationsData.locations.find(
+    const loc = getLocations().find(
       (l) => l.id === prop.locationId || l.name === prop.locationName
     );
     prop.accepted = true;
@@ -2758,7 +3030,9 @@ async function sendSnsMessage(rawText) {
    ========================================================================== */
 function switchView(viewName) {
   currentView = viewName;
-  document.getElementById("app")?.classList.toggle("is-sns", viewName === "sns");
+  const appEl = document.getElementById("app");
+  appEl?.classList.toggle("is-sns", viewName === "sns");
+  appEl?.classList.toggle("is-map", viewName === "map");
   document.querySelectorAll(".view").forEach((el) => {
     el.classList.toggle("is-active", el.id === `view-${viewName}`);
   });
@@ -2831,16 +3105,46 @@ function bindEvents() {
     renderToday();
   });
 
-  // Map recenter + option editor & commit
+  // Map recenter, unlock mode, icon edit & delete
   document.getElementById("btn-map-recenter").addEventListener("click", () => {
     haptic("light");
     selectedLocationId = null;
     selectedActivityId = null;
     isAddingLocationOpt = false;
     isManagingLocationOpts = false;
+    isPickingSheetIcon = false;
+    deleteLocationArmed = false;
     renderMap();
-    resetMapCamera(document.getElementById("map-canvas-wrap"), locationsData.locations);
+    resetMapCamera(document.getElementById("map-canvas-wrap"));
   });
+  document.getElementById("btn-map-unlock").addEventListener("click", startUnlockLocationMode);
+  document.getElementById("btn-cancel-place").addEventListener("click", cancelUnlockLocationMode);
+  document.getElementById("btn-cancel-unlock").addEventListener("click", cancelUnlockLocationMode);
+  document.getElementById("unlock-sheet").addEventListener("submit", confirmUnlockLocation);
+  document.querySelectorAll(".unlock-region-btn").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      unlockRegion = btn.dataset.region === "around" ? "around" : "campus";
+      haptic("selection");
+      renderUnlockSheet();
+    });
+  });
+
+  document.getElementById("btn-sheet-icon").addEventListener("click", () => {
+    isPickingSheetIcon = !isPickingSheetIcon;
+    if (isPickingSheetIcon) {
+      isAddingLocationOpt = false;
+      const loc = getLocations().find((l) => l.id === selectedLocationId);
+      const hit = landmarksCatalog?.items?.find((it) => it.id === loc?.landmark);
+      sheetIconCategory = hit?.category || landmarksCatalog?.categories?.[0]?.id || "food";
+    }
+    haptic("selection");
+    renderLocationSheet();
+  });
+  document.getElementById("btn-close-sheet-icon").addEventListener("click", () => {
+    isPickingSheetIcon = false;
+    renderLocationSheet();
+  });
+  document.getElementById("btn-sheet-delete-loc").addEventListener("click", deleteSelectedLocation);
   document.getElementById("btn-go-action").addEventListener("click", commitLocationAction);
 
   document.getElementById("btn-sheet-add-opt").addEventListener("click", () => {
@@ -3276,7 +3580,7 @@ function handleNativeAction(payload) {
   if (!action) return;
 
   if (action === "openMap" && payload.locationId) {
-    const loc = locationsData.locations.find((l) => l.id === payload.locationId);
+    const loc = getLocations().find((l) => l.id === payload.locationId);
     if (loc) {
       selectedLocationId = loc.id;
       const acts = getLocationActivities(loc.id);
@@ -3414,14 +3718,19 @@ async function init() {
     }
   });
   bindEvents();
-  const [schedRes, locRes, questsRes] = await Promise.all([
+  const [schedRes, locRes, questsRes, catalogRes] = await Promise.all([
     fetch("./data/schedule.json"),
     fetch("./data/locations.json"),
-    fetch("./data/quests.json")
+    fetch("./data/quests.json"),
+    fetch("./data/landmarks-catalog.json")
   ]);
   scheduleData = await schedRes.json();
   locationsData = await locRes.json();
   questsData = await questsRes.json();
+  landmarksCatalog = await catalogRes.json();
+  landmarkSizesMap = Object.fromEntries(
+    (landmarksCatalog?.items || []).map((it) => [it.id, { w: it.w, h: it.h }])
+  );
 
   const params = new URLSearchParams(window.location.search);
   if (params.has("hour")) {

@@ -61,6 +61,13 @@
       <div class="map-hud-right">
         <span class="map-compass" aria-hidden="true">N ↑</span>
         <button type="button" id="btn-map-recenter" class="map-recenter-btn">回中心</button>
+        <button type="button" id="btn-map-unlock" class="map-unlock-btn">+ 开图</button>
+      </div>
+
+      <!-- Placement hint strip shown while picking coordinates for a new station -->
+      <div id="map-place-banner" class="map-place-banner is-hidden">
+        <span>点地图任意位置落点</span>
+        <button type="button" id="btn-cancel-place" class="plain-link">取消</button>
       </div>
 
       <div id="map-canvas-wrap" class="map-canvas-wrap">
@@ -75,9 +82,19 @@
             <span id="sheet-meta" class="sheet-meta">周边 · 到访 0 次</span>
           </div>
           <div class="sheet-head-actions">
+            <button type="button" id="btn-sheet-icon" class="section-action-link">换图标</button>
             <button type="button" id="btn-sheet-manage" class="section-action-link is-hidden">管理</button>
             <button type="button" id="btn-sheet-add-opt" class="section-action-link section-action-accent">+ 加选项</button>
           </div>
+        </div>
+
+        <!-- Inline frameless icon switcher for an existing location -->
+        <div id="sheet-icon-picker" class="sticker-picker is-hidden">
+          <div class="sticker-picker-head">
+            <div id="sheet-icon-cats" class="sticker-cat-row" role="tablist"></div>
+            <button type="button" id="btn-close-sheet-icon" class="plain-link plain-link-muted">收起</button>
+          </div>
+          <div id="sheet-icon-grid" class="sticker-grid"></div>
         </div>
 
         <!-- Frameless inline add-option bar (only requires name; stat is optional) -->
@@ -94,9 +111,31 @@
 
         <div class="sheet-footer">
           <button type="button" id="btn-go-action" class="slash-cta">加入此时段</button>
-          <a id="btn-baidu-nav" class="sheet-link is-hidden" target="_blank" rel="noopener noreferrer">百度地图 ↗</a>
+          <a id="btn-baidu-nav" class="sheet-link is-hidden" target="_blank" rel="noopener noreferrer">导航 ↗</a>
+          <button type="button" id="btn-sheet-delete-loc" class="sheet-link sheet-link-danger">删除</button>
         </div>
       </aside>
+
+      <!-- Frameless bottom New Location Unlock Creator (shown in + 开图 mode) -->
+      <form id="unlock-sheet" class="location-sheet unlock-sheet" aria-hidden="true">
+        <div class="unlock-top-row">
+          <input id="input-unlock-name" class="line-input unlock-name-input" type="text" placeholder="新地点名称（如 二食堂、橘子洲）" required />
+          <div class="unlock-region-pick" role="radiogroup" aria-label="所属区域">
+            <button type="button" class="unlock-region-btn is-picked" data-region="campus">校园</button>
+            <button type="button" class="unlock-region-btn" data-region="around">周边</button>
+          </div>
+        </div>
+
+        <div class="sticker-picker">
+          <div id="unlock-icon-cats" class="sticker-cat-row" role="tablist"></div>
+          <div id="unlock-icon-grid" class="sticker-grid"></div>
+        </div>
+
+        <div class="sheet-footer">
+          <button type="submit" class="slash-cta">解锁开图 →</button>
+          <button type="button" id="btn-cancel-unlock" class="sheet-link">取消</button>
+        </div>
+      </form>
     </section>
 
     <!-- VIEW 3: P5 SNS (NAVI MESSENGER) -->
