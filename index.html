@@ -127,10 +127,10 @@
         <!-- Populated by app.js -->
       </main>
 
-      <!-- Minimal Messenger Composer -->
+      <!-- Minimal Messenger Composer (auto-growing multiline textarea) -->
       <div class="sns-composer-wrap">
         <form id="sns-composer-form" class="sns-composer-form">
-          <input id="sns-input" class="line-input sns-input" type="text" placeholder="发消息…" autocomplete="off" />
+          <textarea id="sns-input" class="line-input sns-input" rows="1" placeholder="发消息…" autocomplete="off"></textarea>
           <button type="submit" id="btn-sns-send" class="sns-send-btn">发送</button>
         </form>
       </div>

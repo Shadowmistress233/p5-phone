@@ -1937,12 +1937,132 @@ function getNaviGreetingLines(snapshot) {
   return [slotGreet + secondLine];
 }
 
+function formatInlineMarkdown(raw) {
+  let s = escapeHtml(raw);
+  // Protect inline code spans first
+  const codeTokens = [];
+  s = s.replace(/`([^`\n]+)`/g, (_, code) => {
+    const idx = codeTokens.length;
+    codeTokens.push(`<code>${code}</code>`);
+    return `\u0000CODE${idx}\u0000`;
+  });
+  s = s.replace(/\*\*([^*\n]+)\*\*/g, "<strong>$1</strong>");
+  s = s.replace(/__([^_\n]+)__/g, "<strong>$1</strong>");
+  s = s.replace(/(^|[^*])\*([^*\n]+)\*(?!\*)/g, "$1<em>$2</em>");
+  s = s.replace(/\u0000CODE(\d+)\u0000/g, (_, i) => codeTokens[Number(i)] || "");
+  return s;
+}
+
+function renderSafeMarkdown(text) {
+  const src = String(text || "").replace(/\r\n/g, "\n").trim();
+  if (!src) return "";
+
+  // Extract fenced code blocks first
+  const segments = [];
+  const fenceRe = /```(?:[a-zA-Z0-9_-]+)?\n([\s\S]*?)```/g;
+  let lastIdx = 0;
+  let match;
+  while ((match = fenceRe.exec(src)) !== null) {
+    if (match.index > lastIdx) segments.push({ type: "md", text: src.slice(lastIdx, match.index) });
+    segments.push({ type: "code", text: match[1].replace(/\n$/, "") });
+    lastIdx = fenceRe.lastIndex;
+  }
+  if (lastIdx < src.length) segments.push({ type: "md", text: src.slice(lastIdx) });
+
+  const out = [];
+  for (const seg of segments) {
+    if (seg.type === "code") {
+      out.push(`<pre class="md-code-block"><code>${escapeHtml(seg.text)}</code></pre>`);
+      continue;
+    }
+
+    const lines = seg.text.split("\n");
+    let listTag = "";
+    let paraBuf = [];
+
+    const flushPara = () => {
+      if (!paraBuf.length) return;
+      out.push(`<p class="md-p">${paraBuf.map(formatInlineMarkdown).join("<br>")}</p>`);
+      paraBuf = [];
+    };
+    const closeList = () => {
+      if (!listTag) return;
+      out.push(`</${listTag}>`);
+      listTag = "";
+    };
+
+    for (const rawLine of lines) {
+      const trimmed = rawLine.trim();
+      if (!trimmed) {
+        flushPara();
+        closeList();
+        continue;
+      }
+
+      const hMatch = trimmed.match(/^#{1,3}\s+(.+)$/);
+      if (hMatch) {
+        flushPara();
+        closeList();
+        out.push(`<div class="md-heading">${formatInlineMarkdown(hMatch[1])}</div>`);
+        continue;
+      }
+
+      const ulMatch = trimmed.match(/^[-*•]\s+(.+)$/);
+      if (ulMatch) {
+        flushPara();
+        if (listTag !== "ul") {
+          closeList();
+          listTag = "ul";
+          out.push(`<ul class="md-list">`);
+        }
+        out.push(`<li>${formatInlineMarkdown(ulMatch[1])}</li>`);
+        continue;
+      }
+
+      const olMatch = trimmed.match(/^\d+[.)]\s+(.+)$/);
+      if (olMatch) {
+        flushPara();
+        if (listTag !== "ol") {
+          closeList();
+          listTag = "ol";
+          out.push(`<ol class="md-list">`);
+        }
+        out.push(`<li>${formatInlineMarkdown(olMatch[1])}</li>`);
+        continue;
+      }
+
+      closeList();
+      paraBuf.push(trimmed);
+    }
+
+    flushPara();
+    closeList();
+  }
+
+  return out.join("");
+}
+
 function splitBubbleLines(text) {
-  const lines = String(text || "")
-    .split(/\n+/)
-    .map((s) => s.trim())
-    .filter(Boolean);
-  return lines.length > 0 ? lines : [String(text || "").trim()];
+  const cleaned = String(text || "").replace(/\r\n/g, "\n").trim();
+  if (!cleaned) return [""];
+  // Never shatter markdown lists, headings, or code blocks into fragmented bubbles!
+  if (/(^|\n)\s*([-*•]|\d+[.)]|#{1,3}\s|```)/.test(cleaned)) {
+    return [cleaned];
+  }
+  const paragraphs = cleaned.split(/\n{2,}/).map((s) => s.trim()).filter(Boolean);
+  if (paragraphs.length === 2 && paragraphs.every((p) => p.length <= 56 && !p.includes("\n"))) {
+    return paragraphs;
+  }
+  return [cleaned];
+}
+
+function autoResizeSnsInput(el) {
+  if (!el) return;
+  el.style.height = "auto";
+  const maxH = 112;
+  const nextH = Math.min(maxH, Math.max(36, el.scrollHeight));
+  el.style.height = `${nextH}px`;
+  el.style.overflowY = el.scrollHeight > maxH ? "auto" : "hidden";
 }
 
 function renderSnsThreadsDrawer() {
@@ -2394,7 +2514,11 @@ function buildAiTurnElement({ lines, time, isError, isThinking, showAvatar = tru
 
     const bubble = document.createElement("div");
     bubble.className = `sns-bubble-ai${isError ? " is-error" : ""}${isThinking ? " is-thinking" : ""}`;
-    bubble.textContent = line;
+    if (isError || isThinking) {
+      bubble.textContent = line;
+    } else {
+      bubble.innerHTML = renderSafeMarkdown(line);
+    }
 
     row.appendChild(avatarSlot);
     row.appendChild(bubble);
@@ -3087,12 +3211,24 @@ function bindEvents() {
     renderSettings();
   });
 
+  const snsInputEl = document.getElementById("sns-input");
+  if (snsInputEl) {
+    snsInputEl.addEventListener("input", () => autoResizeSnsInput(snsInputEl));
+    snsInputEl.addEventListener("keydown", (ev) => {
+      if (ev.key === "Enter" && !ev.shiftKey && !ev.isComposing && !("ontouchstart" in window)) {
+        ev.preventDefault();
+        document.getElementById("sns-composer-form")?.requestSubmit();
+      }
+    });
+  }
+
   document.getElementById("sns-composer-form").addEventListener("submit", (ev) => {
     ev.preventDefault();
     const input = document.getElementById("sns-input");
     const val = input.value.trim();
     if (!val) return;
     input.value = "";
+    autoResizeSnsInput(input);
     sendSnsMessage(val);
   });
 

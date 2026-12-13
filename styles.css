@@ -2356,17 +2356,80 @@ a {
   display: block;
 }
 
-/* Navi White Comic Bubble with Sharp Left Pointer Tail */
+/* Navi White Comic Bubble with Sharp Left Pointer Tail + Clean Markdown */
 .sns-bubble-ai {
   position: relative;
-  max-width: 74%;
+  max-width: 78%;
   background: var(--fg);
   color: var(--bg);
   padding: 11px 15px;
   font-size: 15px;
   font-weight: 700;
-  line-height: 1.46;
+  line-height: 1.5;
   word-break: break-word;
+  overflow-wrap: anywhere;
+}
+
+.sns-bubble-ai .md-p + .md-p,
+.sns-bubble-ai .md-p + .md-list,
+.sns-bubble-ai .md-list + .md-p,
+.sns-bubble-ai .md-code-block {
+  margin-top: 7px;
+}
+
+.sns-bubble-ai .md-list {
+  padding-left: 18px;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+
+.sns-bubble-ai .md-list li {
+  font-weight: 700;
+}
+
+.sns-bubble-ai strong {
+  font-weight: 900;
+  color: #000000;
+  text-decoration: underline;
+  text-decoration-color: rgba(230, 0, 18, 0.45);
+  text-underline-offset: 3px;
+}
+
+.sns-bubble-ai code {
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 13px;
+  background: #ECECF2;
+  color: #0B0B0F;
+  padding: 1px 5px;
+}
+
+.sns-bubble-ai .md-code-block {
+  background: #14141C;
+  color: #FFFFFF;
+  padding: 8px 10px;
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 12px;
+  line-height: 1.45;
+  overflow-x: auto;
+  white-space: pre;
+}
+
+.sns-bubble-ai .md-code-block code {
+  background: none;
+  color: inherit;
+  padding: 0;
+}
+
+.sns-bubble-ai .md-heading {
+  font-weight: 900;
+  font-size: 15px;
+  color: #E60012;
+  margin-top: 6px;
+}
+
+.sns-bubble-ai .md-heading:first-child {
+  margin-top: 0;
 }
 
 .sns-row-ai.has-tail .sns-bubble-ai::before {
@@ -2409,14 +2472,16 @@ a {
 
 .sns-bubble-user {
   position: relative;
-  max-width: 74%;
+  max-width: 78%;
   background: var(--red);
   color: var(--fg);
   padding: 11px 15px;
   font-size: 15px;
   font-weight: 700;
-  line-height: 1.46;
+  line-height: 1.48;
+  white-space: pre-wrap;
   word-break: break-word;
+  overflow-wrap: anywhere;
 }
 
 .sns-row-user.has-tail .sns-bubble-user::after {
@@ -2511,7 +2576,13 @@ a {
 .sns-input {
   flex: 1;
   font-size: 16px;
+  line-height: 1.42;
   padding: 7px 0;
+  resize: none;
+  overflow-y: hidden;
+  max-height: 112px;
+  min-height: 36px;
+  display: block;
 }
 
 .sns-send-btn {
