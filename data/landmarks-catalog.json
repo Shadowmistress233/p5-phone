@@ -1,0 +1,515 @@
+{
+  "categories" : [
+    {
+      "id" : "food",
+      "name" : "餐饮"
+    },
+    {
+      "id" : "study",
+      "name" : "学业"
+    },
+    {
+      "id" : "cafe",
+      "name" : "咖啡自习"
+    },
+    {
+      "id" : "city",
+      "name" : "逛街娱乐"
+    },
+    {
+      "id" : "sport",
+      "name" : "运动户外"
+    },
+    {
+      "id" : "life",
+      "name" : "生活宿舍"
+    },
+    {
+      "id" : "transit",
+      "name" : "交通出行"
+    },
+    {
+      "id" : "explore",
+      "name" : "探索据点"
+    }
+  ],
+  "items" : [
+    {
+      "category" : "food",
+      "h" : 98,
+      "id" : "canteen",
+      "name" : "食堂",
+      "w" : 94
+    },
+    {
+      "category" : "study",
+      "h" : 69,
+      "id" : "academic",
+      "name" : "教学楼",
+      "w" : 132
+    },
+    {
+      "category" : "city",
+      "h" : 80,
+      "id" : "street",
+      "name" : "商业街",
+      "w" : 132
+    },
+    {
+      "category" : "sport",
+      "h" : 76,
+      "id" : "stadium",
+      "name" : "体育场",
+      "w" : 134
+    },
+    {
+      "category" : "life",
+      "h" : 96,
+      "id" : "dorm",
+      "name" : "宿舍楼",
+      "w" : 102
+    },
+    {
+      "category" : "food",
+      "h" : 96,
+      "id" : "food-burger",
+      "name" : "汉堡快餐",
+      "w" : 97
+    },
+    {
+      "category" : "food",
+      "h" : 96,
+      "id" : "food-chicken",
+      "name" : "炸鸡店",
+      "w" : 88
+    },
+    {
+      "category" : "food",
+      "h" : 96,
+      "id" : "food-ramen",
+      "name" : "拉面馆",
+      "w" : 91
+    },
+    {
+      "category" : "food",
+      "h" : 96,
+      "id" : "food-noodle",
+      "name" : "粉面小馆",
+      "w" : 96
+    },
+    {
+      "category" : "food",
+      "h" : 96,
+      "id" : "food-milktea",
+      "name" : "奶茶铺",
+      "w" : 88
+    },
+    {
+      "category" : "food",
+      "h" : 96,
+      "id" : "food-bbq",
+      "name" : "烧烤夜宵",
+      "w" : 98
+    },
+    {
+      "category" : "food",
+      "h" : 96,
+      "id" : "food-sushi",
+      "name" : "日料寿司",
+      "w" : 112
+    },
+    {
+      "category" : "food",
+      "h" : 96,
+      "id" : "food-hotpot",
+      "name" : "火锅店",
+      "w" : 98
+    },
+    {
+      "category" : "food",
+      "h" : 96,
+      "id" : "food-bakery",
+      "name" : "甜品烘焙",
+      "w" : 120
+    },
+    {
+      "category" : "study",
+      "h" : 96,
+      "id" : "study-library",
+      "name" : "图书馆",
+      "w" : 108
+    },
+    {
+      "category" : "study",
+      "h" : 96,
+      "id" : "study-cslab",
+      "name" : "机房实验室",
+      "w" : 104
+    },
+    {
+      "category" : "study",
+      "h" : 96,
+      "id" : "study-lecture",
+      "name" : "阶梯教室",
+      "w" : 114
+    },
+    {
+      "category" : "study",
+      "h" : 96,
+      "id" : "study-workshop",
+      "name" : "工程实训楼",
+      "w" : 102
+    },
+    {
+      "category" : "study",
+      "h" : 96,
+      "id" : "study-gate",
+      "name" : "校门牌坊",
+      "w" : 116
+    },
+    {
+      "category" : "study",
+      "h" : 96,
+      "id" : "study-hall",
+      "name" : "钟楼礼堂",
+      "w" : 96
+    },
+    {
+      "category" : "cafe",
+      "h" : 96,
+      "id" : "cafe-pourover",
+      "name" : "手冲咖啡馆",
+      "w" : 104
+    },
+    {
+      "category" : "cafe",
+      "h" : 96,
+      "id" : "cafe-nightdesk",
+      "name" : "深夜自习室",
+      "w" : 102
+    },
+    {
+      "category" : "cafe",
+      "h" : 96,
+      "id" : "cafe-bookstore",
+      "name" : "独立书店",
+      "w" : 109
+    },
+    {
+      "category" : "city",
+      "h" : 96,
+      "id" : "city-mall",
+      "name" : "购物中心",
+      "w" : 104
+    },
+    {
+      "category" : "life",
+      "h" : 96,
+      "id" : "city-cvs",
+      "name" : "24H 便利店",
+      "w" : 106
+    },
+    {
+      "category" : "city",
+      "h" : 96,
+      "id" : "city-arcade",
+      "name" : "电玩厅",
+      "w" : 98
+    },
+    {
+      "category" : "city",
+      "h" : 96,
+      "id" : "city-cinema",
+      "name" : "电影院",
+      "w" : 98
+    },
+    {
+      "category" : "city",
+      "h" : 96,
+      "id" : "city-nightmarket",
+      "name" : "夜市牌楼",
+      "w" : 102
+    },
+    {
+      "category" : "city",
+      "h" : 96,
+      "id" : "city-flowershop",
+      "name" : "花店文创",
+      "w" : 103
+    },
+    {
+      "category" : "city",
+      "h" : 96,
+      "id" : "city-towers",
+      "name" : "城市写字楼",
+      "w" : 95
+    },
+    {
+      "category" : "cafe",
+      "h" : 96,
+      "id" : "cafe-catcafe",
+      "name" : "猫咖茶室",
+      "w" : 103
+    },
+    {
+      "category" : "explore",
+      "h" : 96,
+      "id" : "explore-livehouse",
+      "name" : "Livehouse",
+      "w" : 105
+    },
+    {
+      "category" : "sport",
+      "h" : 96,
+      "id" : "sport-basketball",
+      "name" : "篮球场",
+      "w" : 102
+    },
+    {
+      "category" : "sport",
+      "h" : 96,
+      "id" : "sport-gym",
+      "name" : "健身房",
+      "w" : 103
+    },
+    {
+      "category" : "sport",
+      "h" : 96,
+      "id" : "sport-pool",
+      "name" : "游泳馆",
+      "w" : 119
+    },
+    {
+      "category" : "sport",
+      "h" : 96,
+      "id" : "sport-badminton",
+      "name" : "羽毛球馆",
+      "w" : 113
+    },
+    {
+      "category" : "sport",
+      "h" : 96,
+      "id" : "sport-riverwalk",
+      "name" : "江边跑道",
+      "w" : 101
+    },
+    {
+      "category" : "sport",
+      "h" : 96,
+      "id" : "sport-park",
+      "name" : "城市公园",
+      "w" : 105
+    },
+    {
+      "category" : "sport",
+      "h" : 96,
+      "id" : "sport-mountain",
+      "name" : "山顶凉亭",
+      "w" : 101
+    },
+    {
+      "category" : "sport",
+      "h" : 96,
+      "id" : "sport-cycling",
+      "name" : "骑行驿站",
+      "w" : 104
+    },
+    {
+      "category" : "sport",
+      "h" : 96,
+      "id" : "sport-tennis",
+      "name" : "网球场",
+      "w" : 108
+    },
+    {
+      "category" : "life",
+      "h" : 96,
+      "id" : "life-apartment",
+      "name" : "城市公寓",
+      "w" : 95
+    },
+    {
+      "category" : "life",
+      "h" : 96,
+      "id" : "life-barber",
+      "name" : "理发店",
+      "w" : 100
+    },
+    {
+      "category" : "life",
+      "h" : 96,
+      "id" : "life-parcel",
+      "name" : "快递驿站",
+      "w" : 100
+    },
+    {
+      "category" : "life",
+      "h" : 96,
+      "id" : "life-clinic",
+      "name" : "医院诊所",
+      "w" : 114
+    },
+    {
+      "category" : "life",
+      "h" : 96,
+      "id" : "life-laundry",
+      "name" : "自助洗衣",
+      "w" : 112
+    },
+    {
+      "category" : "life",
+      "h" : 96,
+      "id" : "life-supermarket",
+      "name" : "大超市",
+      "w" : 115
+    },
+    {
+      "category" : "life",
+      "h" : 96,
+      "id" : "life-bathhouse",
+      "name" : "澡堂汤屋",
+      "w" : 97
+    },
+    {
+      "category" : "life",
+      "h" : 96,
+      "id" : "life-pharmacy",
+      "name" : "药店",
+      "w" : 100
+    },
+    {
+      "category" : "study",
+      "h" : 96,
+      "id" : "life-admin",
+      "name" : "行政办公楼",
+      "w" : 112
+    },
+    {
+      "category" : "transit",
+      "h" : 96,
+      "id" : "transit-metro",
+      "name" : "地铁站",
+      "w" : 100
+    },
+    {
+      "category" : "transit",
+      "h" : 96,
+      "id" : "transit-bus",
+      "name" : "公交站",
+      "w" : 110
+    },
+    {
+      "category" : "transit",
+      "h" : 96,
+      "id" : "transit-rail",
+      "name" : "高铁火车站",
+      "w" : 100
+    },
+    {
+      "category" : "transit",
+      "h" : 96,
+      "id" : "transit-bridge",
+      "name" : "跨江大桥",
+      "w" : 98
+    },
+    {
+      "category" : "transit",
+      "h" : 96,
+      "id" : "transit-airport",
+      "name" : "机场航站",
+      "w" : 115
+    },
+    {
+      "category" : "transit",
+      "h" : 96,
+      "id" : "transit-bike",
+      "name" : "单车停靠点",
+      "w" : 107
+    },
+    {
+      "category" : "explore",
+      "h" : 96,
+      "id" : "explore-museum",
+      "name" : "美术博物馆",
+      "w" : 98
+    },
+    {
+      "category" : "explore",
+      "h" : 96,
+      "id" : "explore-tower",
+      "name" : "观景塔楼",
+      "w" : 89
+    },
+    {
+      "category" : "explore",
+      "h" : 96,
+      "id" : "explore-shrine",
+      "name" : "古建寺亭",
+      "w" : 92
+    },
+    {
+      "category" : "cafe",
+      "h" : 96,
+      "id" : "cafe-espresso",
+      "name" : "街角咖啡杯",
+      "w" : 95
+    },
+    {
+      "category" : "cafe",
+      "h" : 96,
+      "id" : "cafe-cowork",
+      "name" : "共享工位",
+      "w" : 92
+    },
+    {
+      "category" : "food",
+      "h" : 96,
+      "id" : "food-pizza",
+      "name" : "披萨西餐",
+      "w" : 97
+    },
+    {
+      "category" : "food",
+      "h" : 96,
+      "id" : "food-icecream",
+      "name" : "冷饮甜筒",
+      "w" : 95
+    },
+    {
+      "category" : "explore",
+      "h" : 96,
+      "id" : "explore-rooftop",
+      "name" : "天台秘密基地",
+      "w" : 97
+    },
+    {
+      "category" : "explore",
+      "h" : 96,
+      "id" : "explore-lake",
+      "name" : "湖畔观景台",
+      "w" : 98
+    },
+    {
+      "category" : "explore",
+      "h" : 96,
+      "id" : "explore-boardgame",
+      "name" : "桌游密室",
+      "w" : 97
+    },
+    {
+      "category" : "city",
+      "h" : 96,
+      "id" : "explore-netcafe",
+      "name" : "电竞网咖",
+      "w" : 96
+    },
+    {
+      "category" : "explore",
+      "h" : 96,
+      "id" : "explore-star",
+      "name" : "星标据点",
+      "w" : 99
+    }
+  ],
+  "version" : 1
+}
