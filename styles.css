@@ -1742,11 +1742,9 @@ a {
 }
 
 .sns-top-avatar {
-  width: 30px;
-  height: 30px;
-  object-fit: cover;
-  border: 2px solid var(--fg);
-  transform: rotate(-3deg);
+  width: 38px;
+  height: 38px;
+  object-fit: contain;
   display: block;
 }
 
@@ -1915,24 +1913,21 @@ a {
 .sns-row-ai {
   display: flex;
   align-items: flex-start;
-  gap: 12px;
+  gap: 10px;
   width: 100%;
 }
 
 .sns-avatar-slot {
-  width: 44px;
+  width: 56px;
   flex-shrink: 0;
-  padding-top: 2px;
+  margin-top: -4px;
 }
 
 .sns-avatar-img {
-  width: 44px;
-  height: 44px;
-  object-fit: cover;
+  width: 56px;
+  height: 56px;
+  object-fit: contain;
   display: block;
-  border: 2px solid var(--fg);
-  transform: rotate(-4deg);
-  background: var(--red);
 }
 
 /* Navi White Comic Bubble with Sharp Left Pointer Tail */
@@ -2018,7 +2013,7 @@ a {
 }
 
 .sns-turn-ai .sns-time-below {
-  padding-left: 56px;
+  padding-left: 66px;
 }
 
 .sns-turn-user .sns-time-below {
@@ -2027,7 +2022,7 @@ a {
 
 /* Action Proposal Chips Directly Inside Conversation Flow */
 .sns-proposals {
-  padding-left: 56px;
+  padding-left: 66px;
   display: flex;
   flex-wrap: wrap;
   gap: 8px;
