@@ -7,8 +7,12 @@
  */
 
 const SVG_NS = "http://www.w3.org/2000/svg";
-export const WORLD_W = 860;
-export const WORLD_H = 1060;
+export const WORLD_MIN_X = -260;
+export const WORLD_MIN_Y = -380;
+export const WORLD_W = 1400;
+export const WORLD_H = 1880;
+export const WORLD_MAX_X = WORLD_MIN_X + WORLD_W;
+export const WORLD_MAX_Y = WORLD_MIN_Y + WORLD_H;
 const MAP_SCALE = 0.86;
 
 const DEFAULT_LANDMARK_SIZES = {
@@ -22,9 +26,12 @@ const DEFAULT_LANDMARK_SIZES = {
 const CORE_IDS = new Set(["lushannanlu", "dorm", "stadium", "academic-ab", "canteen-1"]);
 
 const UNEXPLORED_ANCHORS = [
-  { x: 185, y: 265 },
-  { x: 645, y: 315 },
-  { x: 455, y: 895 }
+  { x: 145, y: 185 },
+  { x: 685, y: 245 },
+  { x: 455, y: 955 },
+  { x: 180, y: 1120 },
+  { x: 740, y: 860 },
+  { x: 435, y: -60 }
 ];
 
 const camera = {
@@ -55,21 +62,27 @@ function clamp(v, min, max) {
   return Math.max(min, Math.min(max, v));
 }
 
-function clampCamera(x, y, vw, vh) {
+function clampCamera(x, y, vw, vh, bottomInset = 0, topInset = 0) {
   const scaledW = WORLD_W * MAP_SCALE;
   const scaledH = WORLD_H * MAP_SCALE;
   const minX = Math.min(0, vw - scaledW);
-  const minY = Math.min(0, vh - scaledH);
+  const minY = Math.min(topInset, (vh - bottomInset) - scaledH);
   return {
     x: clamp(x, minX, 0),
-    y: clamp(y, minY, 0)
+    y: clamp(y, minY, topInset)
   };
+}
+
+function worldFocusToCamera(wx, wy, sx, sy, vw, vh, bottomInset = 0, topInset = 0) {
+  const rawX = sx - (wx - WORLD_MIN_X) * MAP_SCALE;
+  const rawY = sy - (wy - WORLD_MIN_Y) * MAP_SCALE;
+  return clampCamera(rawX, rawY, vw, vh, bottomInset, topInset);
 }
 
 function computeDefaultCamera(vw, vh) {
   const focusWorldX = 432;
-  const focusWorldY = 595;
-  return clampCamera(vw / 2 - focusWorldX * MAP_SCALE, vh * 0.54 - focusWorldY * MAP_SCALE, vw, vh);
+  const focusWorldY = 535;
+  return worldFocusToCamera(focusWorldX, focusWorldY, vw / 2, vh * 0.52, vw, vh);
 }
 
 function applyStageTransform(stage, x, y) {
@@ -116,8 +129,8 @@ function findNearestParent(loc, pool) {
 export function getMapViewportCenterWorld(container) {
   const vw = container?.clientWidth || camera.viewportW || 402;
   const vh = container?.clientHeight || camera.viewportH || 812;
-  const wx = clamp(Math.round((vw / 2 - camera.x) / MAP_SCALE), 100, WORLD_W - 100);
-  const wy = clamp(Math.round((vh * 0.34 - camera.y) / MAP_SCALE), 110, WORLD_H - 130);
+  const wx = clamp(Math.round((vw / 2 - camera.x) / MAP_SCALE + WORLD_MIN_X), WORLD_MIN_X + 95, WORLD_MAX_X - 95);
+  const wy = clamp(Math.round((vh * 0.30 - camera.y) / MAP_SCALE + WORLD_MIN_Y), WORLD_MIN_Y + 100, WORLD_MAX_Y - 100);
   return { x: wx, y: wy };
 }
 
@@ -182,16 +195,23 @@ export function renderMapSvg(container, {
     camera.initialized = true;
   }
 
+  const bottomInset = placingCoords ? 380 : (selectedId ? 240 : 0);
+  const topInset = placingCoords ? 64 : 0;
+
   let shouldAnimateFocus = false;
   const focusTargetId = justUnlockedId || selectedId;
   if (focusTargetId && (focusTargetId !== camera.lastSelectedId || justUnlockedId)) {
     const loc = locations.find((l) => l.id === focusTargetId);
     if (loc) {
-      const target = clampCamera(
-        vw / 2 - loc.coords.x * MAP_SCALE,
-        vh * 0.37 - (loc.coords.y - 24) * MAP_SCALE,
+      const target = worldFocusToCamera(
+        loc.coords.x,
+        loc.coords.y - 24,
+        vw / 2,
+        vh * 0.36,
         vw,
-        vh
+        vh,
+        bottomInset,
+        topInset
       );
       camera.x = target.x;
       camera.y = target.y;
@@ -200,7 +220,7 @@ export function renderMapSvg(container, {
   }
   camera.lastSelectedId = focusTargetId || null;
 
-  const clamped = clampCamera(camera.x, camera.y, vw, vh);
+  const clamped = clampCamera(camera.x, camera.y, vw, vh, bottomInset, topInset);
   camera.x = clamped.x;
   camera.y = clamped.y;
 
@@ -212,31 +232,57 @@ export function renderMapSvg(container, {
 
   const svg = el("svg", {
     class: `p5-map-svg${selectedId && !placingCoords ? " has-selection" : ""}${placingCoords ? " is-placing" : ""}`,
-    viewBox: `0 0 ${WORLD_W} ${WORLD_H}`,
+    viewBox: `${WORLD_MIN_X} ${WORLD_MIN_Y} ${WORLD_W} ${WORLD_H}`,
     width: WORLD_W,
     height: WORLD_H,
     role: "img",
     "aria-label": "中南大学与周边 P5 风格可拖动探索地图"
   });
 
-  // 1. Pitch-black base + dimmed GPT dark-crimson urban texture
+  // 1. Pitch-black base + seamless tiled GPT dark-crimson urban texture across expanded world
+  const defs = el("defs", {}, [
+    el("pattern", {
+      id: "map-bg-pattern",
+      patternUnits: "userSpaceOnUse",
+      x: 0,
+      y: 0,
+      width: 860,
+      height: 1060
+    }, [
+      el("image", {
+        href: "./assets/map-bg.jpg",
+        x: 0,
+        y: 0,
+        width: 860,
+        height: 1060,
+        preserveAspectRatio: "xMidYMid slice"
+      })
+    ])
+  ]);
+  svg.appendChild(defs);
+
   const bgGroup = el("g", { class: "map-bg-layer" });
-  bgGroup.appendChild(el("rect", { x: 0, y: 0, width: WORLD_W, height: WORLD_H, fill: "#0B0B0F" }));
-  bgGroup.appendChild(el("image", {
-    class: "map-bg-art",
-    href: "./assets/map-bg.jpg",
-    x: 0,
-    y: 0,
+  bgGroup.appendChild(el("rect", {
+    x: WORLD_MIN_X,
+    y: WORLD_MIN_Y,
     width: WORLD_W,
     height: WORLD_H,
-    preserveAspectRatio: "xMidYMid slice"
+    fill: "#0B0B0F"
+  }));
+  bgGroup.appendChild(el("rect", {
+    class: "map-bg-art",
+    x: WORLD_MIN_X,
+    y: WORLD_MIN_Y,
+    width: WORLD_W,
+    height: WORLD_H,
+    fill: "url(#map-bg-pattern)"
   }));
   svg.appendChild(bgGroup);
 
-  // 2. Geographic orientation cues
+  // 2. Geographic orientation cues across expanded 1400×1880 map
   const geoCues = el("g", { "pointer-events": "none" }, [
     el("polyline", {
-      points: "40,545 815,545",
+      points: `${WORLD_MIN_X + 40},545 ${WORLD_MAX_X - 40},545`,
       fill: "none",
       stroke: "#FFFFFF",
       "stroke-width": "1.5",
@@ -244,27 +290,27 @@ export function renderMapSvg(container, {
       opacity: "0.18"
     }),
     el("polyline", {
-      points: "806,40 796,340 812,660 792,1020",
+      points: `960,${WORLD_MIN_Y} 942,180 966,680 936,${WORLD_MAX_Y}`,
       fill: "none",
       stroke: "#5E121D",
-      "stroke-width": "3",
+      "stroke-width": "3.5",
       opacity: "0.65"
     }),
     el("text", {
-      x: 828,
+      x: 988,
       y: 520,
       fill: "#8A2B39",
-      "font-size": "15",
+      "font-size": "16",
       "font-weight": "900",
       "letter-spacing": "0.3em",
       "writing-mode": "tb",
       opacity: "0.8"
     }, ["湘江"]),
     el("text", {
-      x: 56,
-      y: 350,
+      x: -115,
+      y: 340,
       fill: "#6F222E",
-      "font-size": "14",
+      "font-size": "15",
       "font-weight": "900",
       "letter-spacing": "0.25em",
       "writing-mode": "tb",
@@ -276,8 +322,8 @@ export function renderMapSvg(container, {
   const unlockedLocations = locations.filter((loc) => loc.unlocked);
   const byId = Object.fromEntries(unlockedLocations.map((l) => [l.id, l]));
 
-  // 3. Base white railway spine + crimson core spurs (safe even if some default stations are deleted)
-  const mainSpine = "435,-20 435,205 435,260 265,430 265,450 455,640 455,1080";
+  // 3. Base white railway spine extending far north & south + crimson core spurs
+  const mainSpine = `435,${WORLD_MIN_Y - 20} 435,205 435,260 265,430 265,450 455,640 455,${WORLD_MAX_Y + 20}`;
   const coreBranches = [];
   if (byId["lushannanlu"] && byId["dorm"]) {
     coreBranches.push({ points: `${byId["lushannanlu"].coords.x},${byId["lushannanlu"].coords.y} 435,260 ${byId["dorm"].coords.x},${byId["dorm"].coords.y}`, width: 12 });
@@ -590,7 +636,6 @@ export function renderMapSvg(container, {
     startCamX = camera.x;
     startCamY = camera.y;
     stage.classList.remove("is-animating");
-    container.setPointerCapture?.(pointerId);
   };
 
   const onPointerMove = (ev) => {
@@ -599,9 +644,10 @@ export function renderMapSvg(container, {
     const dy = ev.clientY - startClientY;
     if (!dragged && Math.hypot(dx, dy) > 7) {
       dragged = true;
+      container.setPointerCapture?.(pointerId);
     }
     if (!dragged) return;
-    const next = clampCamera(startCamX + dx, startCamY + dy, container.clientWidth || vw, container.clientHeight || vh);
+    const next = clampCamera(startCamX + dx, startCamY + dy, container.clientWidth || vw, container.clientHeight || vh, bottomInset, topInset);
     camera.x = next.x;
     camera.y = next.y;
     applyStageTransform(stage, camera.x, camera.y);
@@ -609,11 +655,11 @@ export function renderMapSvg(container, {
 
   const onPointerUp = (ev) => {
     if (pointerId === null || ev.pointerId !== pointerId) return;
-    container.releasePointerCapture?.(pointerId);
-    pointerId = null;
     if (dragged) {
+      container.releasePointerCapture?.(pointerId);
       setTimeout(() => { dragged = false; }, 40);
     }
+    pointerId = null;
   };
 
   container.onpointerdown = onPointerDown;
@@ -627,8 +673,8 @@ export function renderMapSvg(container, {
       const rect = container.getBoundingClientRect();
       const sx = ev.clientX - rect.left;
       const sy = ev.clientY - rect.top;
-      const wx = clamp(Math.round((sx - camera.x) / MAP_SCALE), 85, WORLD_W - 85);
-      const wy = clamp(Math.round((sy - camera.y) / MAP_SCALE), 95, WORLD_H - 95);
+      const wx = clamp(Math.round((sx - camera.x) / MAP_SCALE + WORLD_MIN_X), WORLD_MIN_X + 85, WORLD_MAX_X - 85);
+      const wy = clamp(Math.round((sy - camera.y) / MAP_SCALE + WORLD_MIN_Y), WORLD_MIN_Y + 95, WORLD_MAX_Y - 95);
       onPickCoords({ x: wx, y: wy });
       return;
     }

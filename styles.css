@@ -17,7 +17,7 @@
   --red-district: #2E080D;
   --yellow: #FFE600;
   --font-display: "Anton", "Impact", "Arial Black", sans-serif;
-  --font-sans: "Noto Sans SC", -apple-system, BlinkMacSystemFont, "PingFang SC", sans-serif;
+  --font-sans: "PingFang SC", -apple-system, BlinkMacSystemFont, "SF Pro Text", "Hiragino Sans GB", sans-serif;
   --nav-height: 62px;
   --nav-total: calc(var(--nav-height) + env(safe-area-inset-bottom, 0px));
 }
@@ -748,8 +748,6 @@ a {
 }
 
 .p5-map-svg {
-  width: 860px;
-  height: 1060px;
   display: block;
 }
 
@@ -2653,8 +2651,8 @@ a {
   color: var(--bg);
   padding: 11px 15px;
   font-size: 15px;
-  font-weight: 700;
-  line-height: 1.5;
+  font-weight: 500;
+  line-height: 1.56;
   word-break: break-word;
   overflow-wrap: anywhere;
 }
@@ -2670,19 +2668,16 @@ a {
   padding-left: 18px;
   display: flex;
   flex-direction: column;
-  gap: 3px;
+  gap: 4px;
 }
 
 .sns-bubble-ai .md-list li {
-  font-weight: 700;
+  font-weight: 500;
 }
 
 .sns-bubble-ai strong {
-  font-weight: 900;
+  font-weight: 700;
   color: #000000;
-  text-decoration: underline;
-  text-decoration-color: rgba(230, 0, 18, 0.45);
-  text-underline-offset: 3px;
 }
 
 .sns-bubble-ai code {
@@ -2711,7 +2706,7 @@ a {
 }
 
 .sns-bubble-ai .md-heading {
-  font-weight: 900;
+  font-weight: 700;
   font-size: 15px;
   color: #E60012;
   margin-top: 6px;
@@ -2766,8 +2761,8 @@ a {
   color: var(--fg);
   padding: 11px 15px;
   font-size: 15px;
-  font-weight: 700;
-  line-height: 1.48;
+  font-weight: 500;
+  line-height: 1.52;
   white-space: pre-wrap;
   word-break: break-word;
   overflow-wrap: anywhere;
