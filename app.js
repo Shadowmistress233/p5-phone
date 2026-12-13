@@ -1,10 +1,11 @@
 import { renderMapSvg, resetMapCamera } from "./map-svg.js";
 import {
   DEFAULT_PROVIDER_PRESETS,
+  MODEL_QUICK_PRESETS,
   loadSnsHistory,
   saveSnsHistory,
   clearSnsHistory,
-  buildStrategistSystemPrompt,
+  buildNaviSystemPrompt,
   buildLocalDemoResponse,
   createAIClient
 } from "./sns-ai.js";
@@ -1881,14 +1882,45 @@ function buildSnsContextSnapshot() {
   };
 }
 
-function getSnsGreetingText(snapshot) {
-  const countdownPart = snapshot.countdownText && snapshot.countdownText !== "已结束"
-    ? `，${snapshot.countdownTitle}${snapshot.countdownText}`
-    : "";
-  const rainHint = snapshot.rainBonus ? "长沙有雨（+1♪ 红利），适合先室内推进硬任务。" : "";
+function getNaviGreetingLines(snapshot) {
+  const slotGreet = {
+    morning: "早。",
+    lunch: "到饭点了。",
+    afternoon: "下午好。",
+    evening: "晚上好。"
+  }[snapshot.currentSlotId] || "在的。";
   const topQuest = snapshot.activeQuests?.[0];
-  const questHint = topQuest ? `「${topQuest.title}」当前 ${topQuest.pct}%。` : "";
-  return `当前 ${snapshot.timeHHMM}（${snapshot.currentSlotLabel}）${countdownPart}。${questHint}${rainHint}\n把你现在的精力、待办或者想打游戏的计划丢过来，我直接按时间块排给你选。`;
+  const secondLine = topQuest
+    ? `今天还有空档，要直接把「${topQuest.title}」和放松时间一起排掉吗？`
+    : "今天还有空档，说说想干嘛，我直接帮你分块。";
+  return [slotGreet + secondLine];
+}
+
+function splitBubbleLines(text) {
+  const lines = String(text || "")
+    .split(/\n+/)
+    .map((s) => s.trim())
+    .filter(Boolean);
+  return lines.length > 0 ? lines : [String(text || "").trim()];
+}
+
+function renderSnsModelPresets(modelEl) {
+  const host = document.getElementById("sns-model-presets");
+  if (!host || !modelEl) return;
+  const list = MODEL_QUICK_PRESETS[snsDraftProvider] || [];
+  const currentVal = modelEl.value.trim();
+  host.innerHTML = "";
+  for (const m of list) {
+    const btn = document.createElement("button");
+    btn.type = "button";
+    btn.className = `sns-model-pick${currentVal === m ? " is-picked" : ""}`;
+    btn.textContent = m;
+    btn.addEventListener("click", () => {
+      modelEl.value = m;
+      renderSnsModelPresets(modelEl);
+    });
+    host.appendChild(btn);
+  }
 }
 
 function syncSnsConfigPanelInputs() {
@@ -1909,9 +1941,10 @@ function syncSnsConfigPanelInputs() {
   const preset = DEFAULT_PROVIDER_PRESETS[snsDraftProvider] || DEFAULT_PROVIDER_PRESETS.openai;
   urlEl.placeholder = preset.baseUrl;
   modelEl.placeholder = preset.model;
+  renderSnsModelPresets(modelEl);
 
   if (hintEl) {
-    hintEl.textContent = snsConfig.hasApiKey ? `已存 ${snsConfig.apiKeyMasked}` : "未配置";
+    hintEl.textContent = snsConfig.hasApiKey ? `已存 ${snsConfig.apiKeyMasked}` : "未填";
   }
 
   if (noteEl) {
@@ -1919,11 +1952,11 @@ function syncSnsConfigPanelInputs() {
     if (snsConfigStatusText) {
       noteEl.textContent = snsConfigStatusText;
     } else if (snsDraftProvider === "gemini") {
-      noteEl.textContent = "Google AI Studio 免费 Key 若未绑定结算账号，到上限只会停用不扣费；支持原生或 Gemini 中转地址。";
+      noteEl.textContent = "未绑结算账号的免费 Key 达上限只停用不扣费。";
     } else {
       noteEl.textContent = isNativeIOS()
-        ? "支持任意 OpenAI 兼容中转站（填根域名或 /v1 均可），Key 仅存本机 iOS Keychain，零 CORS。"
-        : "支持 OpenAI 兼容中转站；若网页版遇浏览器 CORS 拦截，安装到 iPhone 原生 App 后可直接连通。";
+        ? "支持中转站（填根域名或 /v1 均可），Key 仅存本机钥匙串。"
+        : "支持 OpenAI 兼容中转站；如网页受 CORS 限制，在 iPhone 原生 App 内可直连。";
     }
   }
 
@@ -1955,13 +1988,6 @@ function getProposalBadgeLabel(p) {
   return scheduleData?.slots?.find((s) => s.id === p.slotId)?.label || "今日";
 }
 
-function getProposalActionLabel(p) {
-  if (p.accepted) return p.type === "addSlotTask" ? "已加入 ✓" : "已打开 ✓";
-  if (p.type === "openMap") return "去地图 ›";
-  if (p.type === "openQuest") return "看委托 ›";
-  return "+ 排入 ›";
-}
-
 function acceptSnsProposal(msgId, proposalId) {
   const msg = snsMessages.find((m) => m.id === msgId);
   const prop = msg?.proposals?.find((p) => p.id === proposalId);
@@ -1969,8 +1995,8 @@ function acceptSnsProposal(msgId, proposalId) {
 
   if (prop.type === "addSlotTask") {
     if (prop.accepted) return;
-    const todayKey = getBeijingNow().dateKey;
-    viewingDateKey = todayKey;
+    const bjNow = getBeijingNow();
+    viewingDateKey = bjNow.dateKey;
     const validSlots = new Set(scheduleData.slots.map((s) => s.id));
     const targetSlotId = validSlots.has(prop.slotId) ? prop.slotId : getDefaultTargetSlotId();
     addSlotItem(targetSlotId, {
@@ -1981,11 +2007,15 @@ function acceptSnsProposal(msgId, proposalId) {
       points: prop.stat ? (prop.points || 2) : 0
     });
     prop.accepted = true;
+    const slotLabel = scheduleData.slots.find((s) => s.id === targetSlotId)?.label || "今天";
+    const tStr = formatBeijingHHMM(bjNow);
+    snsMessages.push(
+      { id: `u-${Date.now().toString(36)}`, role: "user", content: `就「${prop.title}」吧`, time: tStr },
+      { id: `a-${(Date.now() + 1).toString(36)}`, role: "assistant", content: `排进${slotLabel}了。`, proposals: [], time: tStr }
+    );
     saveSnsHistory(snsMessages);
     haptic("medium");
-    const slotLabel = scheduleData.slots.find((s) => s.id === targetSlotId)?.label || "今日";
-    showToast(`已排入「${slotLabel}」`, prop.title);
-    renderSns();
+    renderSns(true);
     return;
   }
 
@@ -2019,8 +2049,68 @@ function acceptSnsProposal(msgId, proposalId) {
   }
 }
 
+function buildAiTurnElement({ lines, time, isError, isThinking, showAvatar = true, proposals = [], msgId = "", extraChips = [] }) {
+  const turn = document.createElement("article");
+  turn.className = "sns-turn sns-turn-ai";
+
+  lines.forEach((line, idx) => {
+    const first = idx === 0;
+    const row = document.createElement("div");
+    row.className = `sns-row-ai${first && showAvatar ? " has-tail" : ""}`;
+
+    const avatarSlot = document.createElement("div");
+    avatarSlot.className = "sns-avatar-slot";
+    if (first && showAvatar) {
+      avatarSlot.innerHTML = `<img class="sns-avatar-img" src="./assets/navi-avatar.png" alt="Navi" />`;
+    }
+
+    const bubble = document.createElement("div");
+    bubble.className = `sns-bubble-ai${isError ? " is-error" : ""}${isThinking ? " is-thinking" : ""}`;
+    bubble.textContent = line;
+
+    row.appendChild(avatarSlot);
+    row.appendChild(bubble);
+    turn.appendChild(row);
+  });
+
+  if (proposals.length > 0 || extraChips.length > 0) {
+    const chipRow = document.createElement("div");
+    chipRow.className = "sns-proposals";
+
+    for (const p of proposals) {
+      const btn = document.createElement("button");
+      btn.type = "button";
+      btn.className = `sns-chip${p.accepted ? " is-accepted" : ""}`;
+      btn.innerHTML = `<span><strong class="sns-chip-slot">${escapeHtml(getProposalBadgeLabel(p))}</strong>${escapeHtml(p.title)}</span>`;
+      btn.addEventListener("click", () => acceptSnsProposal(msgId, p.id));
+      chipRow.appendChild(btn);
+    }
+
+    for (const chip of extraChips) {
+      const btn = document.createElement("button");
+      btn.type = "button";
+      btn.className = "sns-chip";
+      if (chip.attr) btn.setAttribute(chip.attr, "");
+      btn.innerHTML = `<span>${escapeHtml(chip.label)}</span>`;
+      btn.addEventListener("click", chip.onClick);
+      chipRow.appendChild(btn);
+    }
+
+    turn.appendChild(chipRow);
+  }
+
+  if (time) {
+    const ts = document.createElement("div");
+    ts.className = "sns-time-below";
+    ts.textContent = time;
+    turn.appendChild(ts);
+  }
+
+  return turn;
+}
+
 function renderSns(scrollToBottom = false) {
-  const badge = document.getElementById("sns-conn-badge");
+  const dot = document.getElementById("sns-online-dot");
   const cfgBtn = document.getElementById("btn-sns-config");
   const panel = document.getElementById("sns-config-panel");
   const list = document.getElementById("sns-messages");
@@ -2028,16 +2118,7 @@ function renderSns(scrollToBottom = false) {
 
   if (!list) return;
 
-  if (badge) {
-    if (snsConfig.hasApiKey) {
-      badge.textContent = `${snsConfig.model || "已接通"}`;
-      badge.classList.add("is-ready");
-    } else {
-      badge.textContent = "未接接口 · 可先演示";
-      badge.classList.remove("is-ready");
-    }
-  }
-
+  if (dot) dot.classList.toggle("is-ready", Boolean(snsConfig.hasApiKey));
   if (cfgBtn) cfgBtn.classList.toggle("is-open", isSnsConfigOpen);
   if (panel) {
     panel.classList.toggle("is-hidden", !isSnsConfigOpen);
@@ -2045,95 +2126,64 @@ function renderSns(scrollToBottom = false) {
   }
   if (sendBtn) {
     sendBtn.disabled = isSnsBusy;
-    sendBtn.textContent = isSnsBusy ? "推演…" : "发送";
+    sendBtn.textContent = isSnsBusy ? "…" : "发送";
   }
 
   const snapshot = buildSnsContextSnapshot();
   list.innerHTML = "";
 
-  // Always show a live strategist briefing at top when conversation is empty
   if (snsMessages.length === 0) {
-    const welcome = document.createElement("article");
-    welcome.className = "sns-msg sns-msg-ai";
-    welcome.innerHTML = `
-      <div class="sns-speaker-row">
-        <span class="sns-speaker-tag">军师</span>
-        <span class="sns-msg-time">${escapeHtml(snapshot.timeHHMM)}</span>
-      </div>
-      <div class="sns-bubble-ai">${escapeHtml(getSnsGreetingText(snapshot))}</div>
-    `;
+    const lines = getNaviGreetingLines(snapshot);
+    const extraChips = [];
     if (!snsConfig.hasApiKey) {
-      const demoStrip = document.createElement("div");
-      demoStrip.className = "sns-demo-strip";
-      demoStrip.innerHTML = `
-        <button type="button" class="sns-demo-btn" data-sns-open-cfg>填写中转站 / Gemini Key</button>
-        <button type="button" class="plain-link" data-sns-run-demo>先看离线演示排期 ›</button>
-      `;
-      demoStrip.querySelector("[data-sns-open-cfg]").addEventListener("click", () => openSnsConfigPanel(true));
-      demoStrip.querySelector("[data-sns-run-demo]").addEventListener("click", () => {
-        runSnsDemo("我现在该怎么排接下来的时间块，既推进主线又留出打游戏的时间？");
+      lines.push("还没联网，点右上角 Navi 填一下接口就能聊。");
+      extraChips.push({
+        label: "先看个参考排法",
+        attr: "data-sns-run-demo",
+        onClick: () => runSnsDemo("今天下午和晚上怎么排？我想把学习和打游戏都顾上。")
       });
-      welcome.appendChild(demoStrip);
     }
-    list.appendChild(welcome);
+    list.appendChild(buildAiTurnElement({
+      lines,
+      time: snapshot.timeHHMM,
+      showAvatar: true,
+      extraChips
+    }));
   } else {
+    let prevRole = "";
     for (const msg of snsMessages) {
-      const el = document.createElement("article");
-      const isUser = msg.role === "user";
-      el.className = `sns-msg ${isUser ? "sns-msg-user" : "sns-msg-ai"}`;
-
-      if (isUser) {
-        el.innerHTML = `
-          <div class="sns-bubble-user">${escapeHtml(msg.content)}</div>
-        `;
-      } else {
-        const bubbleClass = msg.isError ? "sns-bubble-ai is-error" : "sns-bubble-ai";
-        el.innerHTML = `
-          <div class="sns-speaker-row">
-            <span class="sns-speaker-tag">军师</span>
-            ${msg.time ? `<span class="sns-msg-time">${escapeHtml(msg.time)}</span>` : ""}
+      if (msg.role === "user") {
+        const turn = document.createElement("article");
+        turn.className = "sns-turn sns-turn-user";
+        const isNewSpeaker = prevRole !== "user";
+        turn.innerHTML = `
+          <div class="sns-row-user${isNewSpeaker ? " has-tail" : ""}">
+            <div class="sns-bubble-user">${escapeHtml(msg.content)}</div>
           </div>
-          <div class="${bubbleClass}">${escapeHtml(msg.content)}</div>
+          ${msg.time ? `<div class="sns-time-below">${escapeHtml(msg.time)}</div>` : ""}
         `;
-
-        if (Array.isArray(msg.proposals) && msg.proposals.length > 0) {
-          const propWrap = document.createElement("div");
-          propWrap.className = "sns-proposals";
-          for (const p of msg.proposals) {
-            const row = document.createElement("div");
-            row.className = "sns-proposal-row";
-            row.innerHTML = `
-              <div class="sns-proposal-main">
-                <div class="sns-proposal-top">
-                  <span class="sns-proposal-slot">${escapeHtml(getProposalBadgeLabel(p))}</span>
-                  <span class="sns-proposal-title">${escapeHtml(p.title)}</span>
-                </div>
-                ${p.reason ? `<div class="sns-proposal-reason">${escapeHtml(p.reason)}</div>` : ""}
-              </div>
-              <button type="button" class="sns-proposal-btn${p.accepted ? " is-accepted" : ""}">${escapeHtml(getProposalActionLabel(p))}</button>
-            `;
-            row.querySelector(".sns-proposal-btn").addEventListener("click", () => {
-              acceptSnsProposal(msg.id, p.id);
-            });
-            propWrap.appendChild(row);
-          }
-          el.appendChild(propWrap);
-        }
+        list.appendChild(turn);
+      } else {
+        const showAvatar = prevRole !== "assistant";
+        list.appendChild(buildAiTurnElement({
+          lines: splitBubbleLines(msg.content),
+          time: msg.time || "",
+          isError: Boolean(msg.isError),
+          showAvatar,
+          proposals: Array.isArray(msg.proposals) ? msg.proposals : [],
+          msgId: msg.id
+        }));
       }
-      list.appendChild(el);
+      prevRole = msg.role;
     }
   }
 
   if (isSnsBusy) {
-    const thinking = document.createElement("article");
-    thinking.className = "sns-msg sns-msg-ai";
-    thinking.innerHTML = `
-      <div class="sns-speaker-row">
-        <span class="sns-speaker-tag">军师</span>
-      </div>
-      <div class="sns-bubble-ai is-thinking">正在结合课表、提醒与进度推演时间块…</div>
-    `;
-    list.appendChild(thinking);
+    list.appendChild(buildAiTurnElement({
+      lines: ["正在看你的日程…"],
+      isThinking: true,
+      showAvatar: snsMessages[snsMessages.length - 1]?.role !== "assistant"
+    }));
   }
 
   if (scrollToBottom) {
@@ -2173,7 +2223,7 @@ async function sendSnsMessage(rawText) {
 
   if (!snsConfig.hasApiKey) {
     openSnsConfigPanel(true);
-    snsConfigStatusText = "请先填入中转站或 Gemini API Key，或者点下方「离线演示」先看排期效果。";
+    snsConfigStatusText = "还没填 Key，填完点「保存」就能直接和 Navi 聊。";
     snsConfigStatusKind = "err";
     runSnsDemo(text);
     return;
@@ -2194,7 +2244,7 @@ async function sendSnsMessage(rawText) {
   renderSns(true);
 
   const snapshot = buildSnsContextSnapshot();
-  const systemPrompt = buildStrategistSystemPrompt(snapshot);
+  const systemPrompt = buildNaviSystemPrompt(snapshot);
   const recentTurnMessages = snsMessages
     .filter((m) => !m.isError)
     .slice(-10)
@@ -2220,7 +2270,7 @@ async function sendSnsMessage(rawText) {
     snsMessages.push({
       id: `e-${Date.now().toString(36)}`,
       role: "assistant",
-      content: res.error || "军师接口调用失败，请点右上角「接口」检查配置。",
+      content: res.error || "刚刚没连上，点右上角 Navi 检查下接口。",
       proposals: [],
       isError: true,
       time: replyTime
@@ -2438,9 +2488,13 @@ function bindEvents() {
     if (snsMessages.length === 0) return;
     snsMessages = [];
     clearSnsHistory();
+    isSnsConfigOpen = false;
     haptic("light");
     renderSns();
-    showToast("已清空军师对话");
+  });
+
+  document.getElementById("sns-cfg-model").addEventListener("input", (ev) => {
+    renderSnsModelPresets(ev.target);
   });
 
   document.querySelectorAll(".sns-provider-tab").forEach((tab) => {
@@ -2477,10 +2531,9 @@ function bindEvents() {
     });
     if (res?.ok) {
       document.getElementById("sns-cfg-key").value = "";
-      snsConfigStatusText = "配置已保存，可点「测试连接」验证。";
+      snsConfigStatusText = "已保存。";
       snsConfigStatusKind = "ok";
       haptic("success");
-      showToast("军师接口已保存", snsConfig.model || "");
     } else {
       snsConfigStatusText = res?.error || "保存失败，请检查地址格式。";
       snsConfigStatusKind = "err";
@@ -2551,13 +2604,6 @@ function bindEvents() {
     if (!val) return;
     input.value = "";
     sendSnsMessage(val);
-  });
-
-  document.querySelectorAll(".sns-quick-link").forEach((btn) => {
-    btn.addEventListener("click", () => {
-      const prompt = btn.dataset.prompt;
-      if (prompt) sendSnsMessage(prompt);
-    });
   });
 
   document.addEventListener("visibilitychange", () => {

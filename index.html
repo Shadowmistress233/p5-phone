@@ -99,41 +99,37 @@
       </aside>
     </section>
 
-    <!-- VIEW 3: P5 SNS STRATEGIST CHAT -->
+    <!-- VIEW 3: P5 SNS (NAVI MESSENGER) -->
     <section id="view-sns" class="view view-sns" aria-label="SNS">
-      <header class="sns-header-band">
-        <div class="sns-title-block">
-          <h1 class="sns-giant-title">SNS</h1>
-          <div class="sns-role-meta">
-            <span class="sns-role-tag">冷静军师</span>
-            <span id="sns-conn-badge" class="sns-conn-badge">未接接口</span>
-          </div>
-        </div>
-        <div class="sns-header-actions">
-          <button type="button" id="btn-sns-clear" class="sns-head-btn">清空</button>
-          <button type="button" id="btn-sns-config" class="sns-head-btn sns-head-btn-primary">接口</button>
-        </div>
+      <header class="sns-topbar">
+        <span class="sns-logo-stamp">SNS</span>
+        <button type="button" id="btn-sns-config" class="sns-contact-trigger" aria-label="Navi 接口与模型设置">
+          <img class="sns-top-avatar" src="./assets/navi-avatar.png" alt="Navi" />
+          <span class="sns-top-name">Navi</span>
+          <span id="sns-online-dot" class="sns-online-dot" aria-hidden="true"></span>
+        </button>
       </header>
 
-      <!-- Frameless Inline API Config Drawer (OpenAI Relay / Gemini Compatible) -->
+      <!-- Frameless Inline Connection & Model Settings (toggled by tapping Navi) -->
       <form id="sns-config-panel" class="sns-config-panel is-hidden">
-        <div class="sns-provider-tabs" role="tablist" aria-label="接口模式">
-          <button type="button" class="sns-provider-tab is-active" data-provider="openai">OpenAI 兼容 / 中转站</button>
-          <button type="button" class="sns-provider-tab" data-provider="gemini">Google Gemini</button>
+        <div class="sns-provider-tabs" role="tablist" aria-label="接口协议">
+          <button type="button" class="sns-provider-tab is-active" data-provider="openai">OpenAI 兼容</button>
+          <button type="button" class="sns-provider-tab" data-provider="gemini">Gemini</button>
         </div>
 
         <div class="sns-config-fields">
           <div class="field-group">
-            <label class="field-label" for="sns-cfg-url">接口地址 Base URL</label>
+            <label class="field-label" for="sns-cfg-url">地址</label>
             <input id="sns-cfg-url" class="line-input" type="url" inputmode="url" autocapitalize="off" autocorrect="off" spellcheck="false" placeholder="https://api.openai.com/v1" />
           </div>
           <div class="field-group">
-            <label class="field-label" for="sns-cfg-model">模型 Model</label>
-            <input id="sns-cfg-model" class="line-input" type="text" autocapitalize="off" autocorrect="off" spellcheck="false" placeholder="gpt-4o-mini" />
+            <label class="field-label" for="sns-cfg-model">模型</label>
+            <input id="sns-cfg-model" class="line-input" type="text" autocapitalize="off" autocorrect="off" spellcheck="false" placeholder="claude-sonnet-5-5" />
+            <div id="sns-model-presets" class="sns-model-presets" aria-label="常用模型快选"></div>
           </div>
           <div class="field-group">
             <label class="field-label" for="sns-cfg-key">
-              API Key <span id="sns-cfg-key-hint" class="sns-key-hint"></span>
+              Key <span id="sns-cfg-key-hint" class="sns-key-hint"></span>
             </label>
             <input id="sns-cfg-key" class="line-input" type="password" autocapitalize="off" autocorrect="off" spellcheck="false" placeholder="粘贴 API Key（留空保留已存）" />
           </div>
@@ -142,29 +138,22 @@
         <div id="sns-cfg-note" class="sns-cfg-note"></div>
 
         <div class="sns-config-actions">
-          <button type="submit" class="sns-cfg-save">保存配置</button>
+          <button type="submit" class="sns-cfg-save">保存</button>
           <button type="button" id="btn-sns-test" class="plain-link">测试连接</button>
-          <button type="button" id="btn-sns-clear-key" class="plain-link plain-link-muted">清除 Key</button>
+          <button type="button" id="btn-sns-clear" class="plain-link">清对话</button>
+          <button type="button" id="btn-sns-clear-key" class="plain-link plain-link-muted">清 Key</button>
         </div>
       </form>
 
-      <!-- P5 Comic Speech Stream -->
-      <main id="sns-messages" class="sns-messages" aria-label="军师对话记录">
+      <!-- P5 SNS Messenger Stream -->
+      <main id="sns-messages" class="sns-messages" aria-label="与 Navi 的对话">
         <!-- Populated by app.js -->
       </main>
 
-      <!-- Frameless Bottom Composer -->
+      <!-- Minimal Messenger Composer -->
       <div class="sns-composer-wrap">
-        <div id="sns-quick-prompts" class="sns-quick-prompts" aria-label="快捷提问">
-          <button type="button" class="sns-quick-link" data-prompt="我现在该怎么排接下来的时间块？">怎么排今天</button>
-          <span class="sns-quick-sep" aria-hidden="true">/</span>
-          <button type="button" class="sns-quick-link" data-prompt="我想把期末学习和打游戏都安排明白，别内耗，直接帮我分时间块。">学习+游戏</button>
-          <span class="sns-quick-sep" aria-hidden="true">/</span>
-          <button type="button" class="sns-quick-link" data-prompt="结合我的提醒事项和 CS61C 进度，选 2 件最该优先搞定的事排进去。">清待办优先级</button>
-        </div>
-
         <form id="sns-composer-form" class="sns-composer-form">
-          <input id="sns-input" class="line-input sns-input" type="text" placeholder="丢给军师：精力、待办或想干嘛…" autocomplete="off" />
+          <input id="sns-input" class="line-input sns-input" type="text" placeholder="发消息…" autocomplete="off" />
           <button type="submit" id="btn-sns-send" class="sns-send-btn">发送</button>
         </form>
       </div>

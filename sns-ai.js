@@ -7,14 +7,19 @@ import {
   onNativeEvent
 } from "./native-bridge.js";
 
-const SNS_HISTORY_KEY = "p5-phone-sns-history-v1";
+const SNS_HISTORY_KEY = "p5-phone-sns-history-v2";
 const WEB_AI_CONFIG_KEY = "p5-phone-ai-web-v1";
+
+export const MODEL_QUICK_PRESETS = {
+  openai: ["claude-sonnet-5-5", "claude-opus-5-5", "claude-haiku-5-5"],
+  gemini: ["gemini-2.5-flash", "gemini-2.5-pro"]
+};
 
 export const DEFAULT_PROVIDER_PRESETS = {
   openai: {
     provider: "openai",
     baseUrl: "https://api.openai.com/v1",
-    model: "gpt-4o-mini"
+    model: "claude-sonnet-5-5"
   },
   gemini: {
     provider: "gemini",
@@ -31,7 +36,7 @@ export function loadSnsHistory() {
     const raw = localStorage.getItem(SNS_HISTORY_KEY);
     if (!raw) return [];
     const parsed = JSON.parse(raw);
-    return Array.isArray(parsed) ? parsed.slice(-30) : [];
+    return Array.isArray(parsed) ? parsed.slice(-36) : [];
   } catch {
     return [];
   }
@@ -39,7 +44,7 @@ export function loadSnsHistory() {
 
 export function saveSnsHistory(messages) {
   try {
-    localStorage.setItem(SNS_HISTORY_KEY, JSON.stringify((messages || []).slice(-30)));
+    localStorage.setItem(SNS_HISTORY_KEY, JSON.stringify((messages || []).slice(-36)));
   } catch {
     // Ignore storage quota errors
   }
@@ -136,20 +141,14 @@ function extractBalancedJson(text) {
   for (let i = start; i < str.length; i++) {
     const ch = str[i];
     if (inString) {
-      if (escaped) {
-        escaped = false;
-      } else if (ch === "\\") {
-        escaped = true;
-      } else if (ch === "\"") {
-        inString = false;
-      }
+      if (escaped) escaped = false;
+      else if (ch === "\\") escaped = true;
+      else if (ch === "\"") inString = false;
       continue;
     }
-    if (ch === "\"") {
-      inString = true;
-    } else if (ch === "{") {
-      depth += 1;
-    } else if (ch === "}") {
+    if (ch === "\"") inString = true;
+    else if (ch === "{") depth += 1;
+    else if (ch === "}") {
       depth -= 1;
       if (depth === 0) return str.slice(start, i + 1);
     }
@@ -160,7 +159,7 @@ function extractBalancedJson(text) {
 export function normalizeProposals(rawList) {
   if (!Array.isArray(rawList)) return [];
   const out = [];
-  for (let i = 0; i < rawList.length && out.length < 4; i++) {
+  for (let i = 0; i < rawList.length && out.length < 3; i++) {
     const item = rawList[i];
     if (!item || typeof item !== "object") continue;
     const type = ["addSlotTask", "openMap", "openQuest"].includes(item.type) ? item.type : "addSlotTask";
@@ -181,7 +180,6 @@ export function normalizeProposals(rawList) {
       stat,
       points,
       questId: String(item.questId || "").trim(),
-      reason: String(item.reason || "").trim(),
       accepted: Boolean(item.accepted)
     });
   }
@@ -190,7 +188,7 @@ export function normalizeProposals(rawList) {
 
 export function parseStructuredAssistantText(rawText) {
   const trimmed = String(rawText || "").trim();
-  if (!trimmed) return { reply: "（模型返回为空）", proposals: [] };
+  if (!trimmed) return { reply: "刚刚信号断了一下，再发一次？", proposals: [] };
 
   const candidates = [trimmed];
   const fenceMatch = trimmed.match(/```(?:json)?\s*([\s\S]*?)```/i);
@@ -225,20 +223,20 @@ function friendlyWebFetchError(err, status, bodyText) {
       msg = "";
     }
     const suffix = msg ? `：${String(msg).slice(0, 90)}` : "";
-    if (status === 401 || status === 403) return `API Key 无效或无权限 (${status})${suffix}`;
-    if (status === 404) return `接口地址或模型名不存在 (404)${suffix}`;
-    if (status === 429) return `请求触发限流或额度不足 (429)${suffix}`;
-    if (status >= 500) return `中转站或上游服务异常 (${status})${suffix}`;
-    return `请求失败 (HTTP ${status})${suffix}`;
+    if (status === 401 || status === 403) return `Key 无效或无权限 (${status})${suffix}`;
+    if (status === 404) return `地址或模型不存在 (404)${suffix}`;
+    if (status === 429) return `触发限流或额度不足 (429)${suffix}`;
+    if (status >= 500) return `上游服务异常 (${status})${suffix}`;
+    return `请求失败 (${status})${suffix}`;
   }
-  if (err?.name === "AbortError") return "请求超时（45秒），请检查网络或中转站速度。";
-  return "网页版请求被拦截或网络失败（浏览器可能存在 CORS 限制；装入 iPhone 原生 App 后无 CORS 限制）。";
+  if (err?.name === "AbortError") return "请求超时，稍后再试。";
+  return "网页端可能被浏览器 CORS 拦截；装到 iPhone 原生 App 里可直接连通。";
 }
 
 async function callWebAI({ systemPrompt, messages, maxTokens }) {
   const cfg = loadWebRawConfig();
   if (!cfg.apiKey) {
-    return { ok: false, error: "尚未配置 API Key，请先在右上角「接口」中填写。" };
+    return { ok: false, error: "还没填 Key，点右上角 Navi 填一下。" };
   }
 
   const controller = new AbortController();
@@ -330,52 +328,40 @@ async function callWebAI({ systemPrompt, messages, maxTokens }) {
   }
 }
 
-export function buildStrategistSystemPrompt(snapshot) {
+export function buildNaviSystemPrompt(snapshot) {
   const slotNames = (snapshot.remainingSlots || []).map((s) => `${s.id}(${s.label})`).join("、") || "evening(晚上)";
   const lines = [
-    "你是 P5 Phone 里的「冷静军师」日程决策助手。",
-    "定位与原则：",
-    "1. 风格：冷静、干脆、高信息密度，按 UCB 效率直接给最优时间块分配。不卖萌、不说教、不打鸡血、不使用怪盗团中二词汇。",
-    "2. 并存原则：学业（期末周/专业课/六级/CS61C）和娱乐休息（游戏、外出吃顿好的、放空）完全可以并存。先划出高收益的硬核时间块完成关键推进，再明确划出无负罪感的游戏/放松块，帮用户消除选择瘫痪。",
-    "3. 严格依据下方实时上下文给建议，不要编造不存在的课程或地点。",
-    "4. 必须严格输出一个合法的 JSON 对象（不要输出多余 Markdown 或解释），格式如下：",
+    "你是手机聊天里的「Navi」，用户在日常和学习上的冷静搭子。",
+    "说话方式（极其重要）：",
+    "1. 像真人在手机发短信一样说话：简短、自然、干脆、冷静有逻辑，直接给最优时间块结论。",
+    "2. 禁止长篇大论！每次回复最多 1~2 句短话，可用单个换行符拆成 2 条短气泡，每句控制在 28 字以内。不要列表、不要说教、不要卖萌、不要怪盗中二词、不要提「系统/接口/红利/模式」。",
+    "3. 学习（期末/专业课/CS61C）和打游戏、外出吃饭完全可以并存：先划出一块硬核学习拿交付，再给一块安心放松时间，帮对方消除纠结。",
+    "4. 严格输出单个合法 JSON（不要 Markdown 代码块）：",
     '{',
-    '  "reply": "2~4句简明决策分析，直接给结论与排布逻辑（中文）",',
+    '  "reply": "1~2句自然短回复（可用\\n拆成两条短消息）",',
     '  "proposals": [',
     '    {',
     '      "id": "p1",',
     '      "type": "addSlotTask",',
-    '      "slotId": "morning | lunch | afternoon | evening（优先选剩余时段）",',
-    '      "title": "具体可执行的一步动作（16字以内）",',
-    '      "locationId": "可选，从已解锁地点 id 中选",',
-    '      "locationName": "可选，对应地点中文名",',
+    '      "slotId": "morning | lunch | afternoon | evening",',
+    '      "title": "极简动作名（12字以内）",',
+    '      "locationId": "可选，已解锁地点 id",',
+    '      "locationName": "可选，地点名",',
     '      "stat": "study | engineering | fitness | explore | life",',
-    '      "points": 2,',
-    '      "reason": "一句硬核理由（20字以内）"',
+    '      "points": 2',
     '    }',
     '  ]',
     '}',
-    "提案规则：每次给出 1~3 条高价值、互不冲突的具体提案供用户选择性接受；type 除 addSlotTask 外，也可用 openMap（填 locationId、locationName、title）或 openQuest（填 questId、title）。",
+    "提案最多给 3 条最关键的；也可使用 openMap（locationId/locationName/title）或 openQuest（questId/title）。纯闲聊时 proposals 可为空数组 []。",
     "",
-    "=== 当前实时状态（北京时间） ===",
-    `日期时间：${snapshot.dateKey} ${snapshot.weekday} ${snapshot.timeHHMM}（当前时段：${snapshot.currentSlotLabel}；剩余可排时段：${slotNames}）`,
-    `长沙天气：${snapshot.weatherLabel}${snapshot.weatherTemp !== null ? ` ${snapshot.weatherTemp}°C` : ""}${snapshot.rainBonus ? "（雨天红利 +1♪，适合室内核算推进）" : ""}`,
-    `倒计时：${snapshot.countdownTitle}（${snapshot.countdownText}）`,
-    "",
-    "今日课程与已排任务：",
-    snapshot.todaySlotsSummary || "暂无已排事项",
-    "",
-    "苹果提醒事项（含未排期收件箱）：",
-    snapshot.remindersSummary || "未同步或为空",
-    "",
-    "进行中的长期委托：",
-    snapshot.questsSummary || "暂无",
-    "",
-    "已解锁地图据点与用户自建选项：",
-    snapshot.locationsSummary || "暂无",
-    "",
-    "五维近 14 天活跃与等级：",
-    snapshot.statsSummary || "暂无"
+    "=== 此刻真实状态（北京时间） ===",
+    `时间：${snapshot.dateKey} ${snapshot.weekday} ${snapshot.timeHHMM}（当前：${snapshot.currentSlotLabel}；剩余可排：${slotNames}）`,
+    `长沙天气：${snapshot.weatherLabel}${snapshot.weatherTemp !== null ? ` ${snapshot.weatherTemp}°C` : ""}`,
+    `今日课表与安排：\n${snapshot.todaySlotsSummary || "暂无"}`,
+    `苹果提醒事项：\n${snapshot.remindersSummary || "无"}`,
+    `进行中委托：\n${snapshot.questsSummary || "无"}`,
+    `已解锁地点与选项：\n${snapshot.locationsSummary || "无"}`,
+    `近14天五维：${snapshot.statsSummary || "无"}`
   ];
   return lines.join("\n");
 }
@@ -388,19 +374,17 @@ export function buildLocalDemoResponse(userText, snapshot) {
   const wantsGame = /游戏|玩|放松|打|摸鱼|吃/.test(userText || "");
 
   const proposals = [];
-
   if (topQuest) {
     const nextSub = (topQuest.subtasks || []).find((s) => (s.current || 0) < (s.target || 1)) || topQuest.subtasks?.[0];
     proposals.push({
       id: `demo-1-${Date.now().toString(36)}`,
       type: "addSlotTask",
       slotId: primarySlot.id,
-      title: `${topQuest.title} ${nextSub ? `${nextSub.label} +1` : "推进 90 分钟"}`,
+      title: `${topQuest.title} ${nextSub ? nextSub.label : "推进一节"}`,
       locationId: "academic-ab",
       locationName: "教学区 A/B 座",
       stat: topQuest.stat || "engineering",
       points: 2,
-      reason: snapshot.rainBonus ? "雨天红利 +1♪，先用 90 分钟吃下最高杠杆进度" : "精力高点先推主线，后续娱乐零负罪感",
       accepted: false
     });
   } else {
@@ -408,12 +392,11 @@ export function buildLocalDemoResponse(userText, snapshot) {
       id: `demo-1-${Date.now().toString(36)}`,
       type: "addSlotTask",
       slotId: primarySlot.id,
-      title: "期末核心科目 60 分钟限时冲刺",
+      title: "专业课 60 分钟限时推进",
       locationId: "academic-ab",
       locationName: "教学区 A/B 座",
       stat: "study",
       points: 2,
-      reason: "先锁定核心交付，切碎焦虑感",
       accepted: false
     });
   }
@@ -422,27 +405,16 @@ export function buildLocalDemoResponse(userText, snapshot) {
     id: `demo-2-${Date.now().toString(36)}`,
     type: "addSlotTask",
     slotId: laterSlot.id,
-    title: wantsGame ? "固定 90 分钟安心开黑放松" : "回寝室开一局游戏 / 彻底放空",
+    title: wantsGame ? "开黑 90 分钟" : "回寝室打两把放松",
     locationId: "dorm",
     locationName: "宿舍",
     stat: "life",
     points: 2,
-    reason: "学完直接切休息块，避免边玩边内耗",
     accepted: false
   });
 
-  if (topQuest) {
-    proposals.push({
-      id: `demo-3-${Date.now().toString(36)}`,
-      type: "openQuest",
-      questId: topQuest.id,
-      title: `打开「${topQuest.title}」核对细分进度`,
-      reason: `当前完成度 ${topQuest.pct}%，直接点进子项步进`,
-      accepted: false
-    });
-  }
-
-  const reply = `【离线演示模式】当前 ${snapshot.timeHHMM}（${snapshot.currentSlotLabel}），${snapshot.rainBonus ? "长沙有雨带 +1♪ 红利，" : ""}最优策略是把硬核推进和娱乐彻底切块：${primarySlot.label}先拿 1 个关键交付，${laterSlot.label}再无负担放松。点击下方任意提案即可直接排入今日；在右上角「接口」填入中转站或 Gemini Key 后即切换为真 AI 军师。`;
+  const rainLine = snapshot.rainBonus ? "外面在下雨，正好先在室内啃一块硬任务。" : `${primarySlot.label}头脑清醒，先把主线推掉一块。`;
+  const reply = `${rainLine}\n${laterSlot.label}留出来放心玩，下面点哪个我直接帮你排进去。`;
 
   return { reply, proposals };
 }
@@ -552,12 +524,12 @@ export function createAIClient({ onConfigUpdate }) {
         return new Promise((resolve) => {
           pendingChats.set(requestId, (payload) => {
             if (!payload?.ok) {
-              resolve({ ok: false, error: payload?.error || "军师暂时无响应" });
+              resolve({ ok: false, error: payload?.error || "Navi 暂时没回信" });
               return;
             }
             resolve({
               ok: true,
-              reply: String(payload.reply || "").trim() || "（模型返回为空）",
+              reply: String(payload.reply || "").trim() || "刚刚信号断了一下，再发一次？",
               proposals: normalizeProposals(payload.proposals)
             });
           });
@@ -565,7 +537,7 @@ export function createAIClient({ onConfigUpdate }) {
           setTimeout(() => {
             if (pendingChats.has(requestId)) {
               pendingChats.delete(requestId);
-              resolve({ ok: false, error: "请求超时（45秒），请检查中转站或网络。" });
+              resolve({ ok: false, error: "请求超时，稍后再试。" });
             }
           }, 48000);
         });

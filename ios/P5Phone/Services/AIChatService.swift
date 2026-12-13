@@ -15,7 +15,7 @@ final class AIChatService {
 
         var model: String {
             switch self {
-            case .openai: return "gpt-4o-mini"
+            case .openai: return "claude-sonnet-5-5"
             case .gemini: return "gemini-2.5-flash"
             }
         }
