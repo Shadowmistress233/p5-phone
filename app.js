@@ -168,7 +168,7 @@ let snsAIStore = {
     }
   ]
 };
-let snsDrawerTab = "threads"; // "threads" | "api"
+let settingsReturnView = "status";
 let snsEditingProfileId = "default"; // null when creating a brand new profile
 let snsDraftProvider = "openai";
 let snsModelFilter = "";
@@ -795,54 +795,6 @@ function renderToday() {
       stream.appendChild(ul);
     }
   }
-
-  // Subtle native iOS quick-connect strip (Reminders + Slot Notifications)
-  if (isNativeIOS()) {
-    const bar = document.createElement("div");
-    bar.className = "native-today-strip";
-
-    const remBtn = document.createElement("button");
-    remBtn.type = "button";
-    remBtn.className = "plain-link";
-    if (nativeRemindersStatus === "authorized") {
-      remBtn.classList.add("plain-link-muted");
-      remBtn.textContent = "提醒事项已同步 · 刷新";
-      remBtn.addEventListener("click", () => {
-        haptic("light");
-        fetchReminders(viewingDateKey);
-        showToast("正在刷新提醒事项");
-      });
-    } else {
-      remBtn.textContent = "连接苹果提醒事项";
-      remBtn.addEventListener("click", () => {
-        haptic("light");
-        requestRemindersAndFetch(viewingDateKey);
-      });
-    }
-    bar.appendChild(remBtn);
-
-    const notifBtn = document.createElement("button");
-    notifBtn.type = "button";
-    notifBtn.className = "plain-link";
-    if (nativeNotificationsStatus === "authorized" && nativeNotificationsCount > 0) {
-      notifBtn.classList.add("plain-link-muted");
-      notifBtn.textContent = `时段提醒已开 (${nativeNotificationsCount})`;
-      notifBtn.addEventListener("click", () => {
-        haptic("light");
-        clearNativeNotifications();
-        showToast("已关闭时段通知提醒");
-      });
-    } else {
-      notifBtn.textContent = "开启时段提醒通知";
-      notifBtn.addEventListener("click", () => {
-        haptic("medium");
-        requestAndScheduleNotifications(buildSlotNotificationSchedule());
-      });
-    }
-    bar.appendChild(notifBtn);
-
-    stream.appendChild(bar);
-  }
 }
 
 function toggleNativeReminderItem(rem) {
@@ -906,13 +858,11 @@ function buildActiveSlotRow(slot, dayTemplate, bjNow, isHighlight, highlightSlot
   });
 
   let calActionHtml = "";
-  if (isHighlight) {
-    if (isNativeIOS() && nativeCalendarStatus === "notDetermined") {
-      calActionHtml = `<button type="button" class="slot-inline-link" data-native-cal-connect="1">连接苹果日历</button>`;
-    } else if (isNativeIOS() && nativeCalendarStatus === "authorized") {
-      calActionHtml = `<button type="button" class="slot-inline-link" data-native-cal-add="1">写入苹果日历</button>`;
-    } else {
-      calActionHtml = `<a class="slot-inline-link" href="${calUrl}" target="_blank" rel="noopener noreferrer">同步 Google 日历 ↗</a>`;
+  if (isHighlight && items.length > 0) {
+    if (isNativeIOS() && nativeCalendarStatus === "authorized") {
+      calActionHtml = `<button type="button" class="slot-inline-link" data-native-cal-add="1">写入日历</button>`;
+    } else if (!isNativeIOS()) {
+      calActionHtml = `<a class="slot-inline-link" href="${calUrl}" target="_blank" rel="noopener noreferrer">同步日历 ↗</a>`;
     }
   }
 
@@ -1999,10 +1949,10 @@ function renderSnsThreadsDrawer() {
   const meter = document.getElementById("sns-ctx-meter");
   if (meter) {
     if (bounded.truncated) {
-      meter.textContent = `已自动截断：本轮仅带最近 ${bounded.sentCount}/${MAX_CONTEXT_MESSAGES} 条（约 ${bounded.charCount} 字）`;
+      meter.textContent = `已自动截断 · ${bounded.sentCount}/${MAX_CONTEXT_MESSAGES} 条`;
       meter.classList.add("is-trimmed");
     } else {
-      meter.textContent = `本轮携带 ${bounded.sentCount}/${MAX_CONTEXT_MESSAGES} 条 · 约 ${bounded.charCount} 字（自动防超限）`;
+      meter.textContent = `已带 ${bounded.sentCount}/${MAX_CONTEXT_MESSAGES} 条 · ${bounded.charCount} 字`;
       meter.classList.remove("is-trimmed");
     }
   }
@@ -2139,7 +2089,7 @@ function renderSnsModelPresets(modelEl) {
           snsConfigStatusText = `已切换模型：${m}`;
           snsConfigStatusKind = "ok";
           haptic("selection");
-          renderSns();
+          renderSettings();
         }
       }
     });
@@ -2147,22 +2097,9 @@ function renderSnsModelPresets(modelEl) {
   }
 }
 
-function syncSnsConfigPanelInputs() {
-  const panel = document.getElementById("sns-config-panel");
-  const threadsBody = document.getElementById("sns-panel-threads");
+function syncSettingsApiSection() {
   const apiBody = document.getElementById("sns-panel-api");
-  if (!panel || !threadsBody || !apiBody) return;
-
-  panel.querySelectorAll(".sns-drawer-tab").forEach((tab) => {
-    tab.classList.toggle("is-active", tab.dataset.drawerTab === snsDrawerTab);
-  });
-  threadsBody.classList.toggle("is-hidden", snsDrawerTab !== "threads");
-  apiBody.classList.toggle("is-hidden", snsDrawerTab !== "api");
-
-  if (snsDrawerTab === "threads") {
-    renderSnsThreadsDrawer();
-    return;
-  }
+  if (!apiBody) return;
 
   const profilesHost = document.getElementById("sns-profiles-list");
   if (profilesHost) {
@@ -2180,7 +2117,7 @@ function syncSnsConfigPanelInputs() {
         snsConfigStatusText = "";
         snsConfigStatusKind = "";
         haptic("selection");
-        renderSns();
+        renderSettings();
       });
       profilesHost.appendChild(btn);
     }
@@ -2238,20 +2175,100 @@ function syncSnsConfigPanelInputs() {
   }
 }
 
-function openSnsConfigPanel(forceState, preferredTab) {
-  isSnsConfigOpen = typeof forceState === "boolean" ? forceState : !isSnsConfigOpen;
-  if (isSnsConfigOpen) {
-    const active = getActiveAIProfile();
-    if (preferredTab) {
-      snsDrawerTab = preferredTab;
-    } else {
-      snsDrawerTab = active?.hasApiKey ? "threads" : "api";
-    }
-    snsEditingProfileId = active?.id || null;
-    populateProfileFormFields(active);
-    snsConfigStatusText = "";
-    snsConfigStatusKind = "";
+function renderSettings() {
+  syncSettingsApiSection();
+
+  const iosSection = document.getElementById("settings-ios-section");
+  const iosList = document.getElementById("settings-ios-list");
+  if (!iosSection || !iosList) return;
+
+  if (!isNativeIOS()) {
+    iosSection.classList.add("is-hidden");
+    return;
   }
+
+  iosSection.classList.remove("is-hidden");
+  iosList.innerHTML = "";
+
+  const rows = [
+    {
+      title: "苹果日历",
+      sub: nativeCalendarStatus === "authorized" ? "已授权，自动读取当日课表与日程" : "授权后自动同步课表与行程",
+      actionText: nativeCalendarStatus === "authorized" ? "刷新" : "连接",
+      muted: nativeCalendarStatus === "authorized",
+      onClick: () => {
+        haptic("light");
+        if (nativeCalendarStatus === "authorized") {
+          fetchCalendarDay(viewingDateKey);
+          showToast("已刷新苹果日历");
+        } else {
+          requestCalendarAndFetch(viewingDateKey);
+        }
+      }
+    },
+    {
+      title: "苹果提醒事项",
+      sub: nativeRemindersStatus === "authorized" ? "已双向同步 iCloud 提醒事项" : "授权后同步待办与收件箱",
+      actionText: nativeRemindersStatus === "authorized" ? "刷新" : "连接",
+      muted: nativeRemindersStatus === "authorized",
+      onClick: () => {
+        haptic("light");
+        if (nativeRemindersStatus === "authorized") {
+          fetchReminders(viewingDateKey);
+          showToast("已刷新提醒事项");
+        } else {
+          requestRemindersAndFetch(viewingDateKey);
+        }
+      }
+    },
+    {
+      title: "时段切换提醒",
+      sub: nativeNotificationsStatus === "authorized" && nativeNotificationsCount > 0
+        ? `每日 12:00 / 16:00 / 19:00 轻推提醒（已开 ${nativeNotificationsCount} 项）`
+        : "午饭、下午、晚上自动发通知提醒做选择",
+      actionText: nativeNotificationsStatus === "authorized" && nativeNotificationsCount > 0 ? "关闭" : "开启",
+      muted: nativeNotificationsStatus === "authorized" && nativeNotificationsCount > 0,
+      onClick: () => {
+        if (nativeNotificationsStatus === "authorized" && nativeNotificationsCount > 0) {
+          haptic("light");
+          clearNativeNotifications();
+          showToast("已关闭时段通知");
+        } else {
+          haptic("medium");
+          requestAndScheduleNotifications(buildSlotNotificationSchedule());
+        }
+      }
+    }
+  ];
+
+  for (const r of rows) {
+    const div = document.createElement("div");
+    div.className = "settings-row";
+    div.innerHTML = `
+      <div class="settings-row-info">
+        <span class="settings-row-title">${escapeHtml(r.title)}</span>
+        <span class="settings-row-sub">${escapeHtml(r.sub)}</span>
+      </div>
+      <button type="button" class="settings-row-action${r.muted ? " is-muted" : ""}">${escapeHtml(r.actionText)}</button>
+    `;
+    div.querySelector("button").addEventListener("click", r.onClick);
+    iosList.appendChild(div);
+  }
+}
+
+function openSettingsView(fromView = "status") {
+  settingsReturnView = fromView || "status";
+  isSnsConfigOpen = false;
+  const active = getActiveAIProfile();
+  snsEditingProfileId = active?.id || null;
+  populateProfileFormFields(active);
+  snsConfigStatusText = "";
+  snsConfigStatusKind = "";
+  switchView("settings");
+}
+
+function openSnsConfigPanel(forceState) {
+  isSnsConfigOpen = typeof forceState === "boolean" ? forceState : !isSnsConfigOpen;
   renderSns();
 }
 
@@ -2398,7 +2415,7 @@ function renderSns(scrollToBottom = false) {
   if (cfgBtn) cfgBtn.classList.toggle("is-open", isSnsConfigOpen);
   if (panel) {
     panel.classList.toggle("is-hidden", !isSnsConfigOpen);
-    if (isSnsConfigOpen) syncSnsConfigPanelInputs();
+    if (isSnsConfigOpen) renderSnsThreadsDrawer();
   }
   if (sendBtn) {
     sendBtn.disabled = isSnsBusy;
@@ -2414,14 +2431,24 @@ function renderSns(scrollToBottom = false) {
     const lines = getNaviGreetingLines(snapshot);
     const extraChips = [];
     if (!activeProfile?.hasApiKey) {
-      lines.push("还没联网，点右上角 Navi 填一下接口就能聊。");
-      extraChips.push({
-        label: "先看个参考排法",
-        attr: "data-sns-run-demo",
-        onClick: () => runSnsDemo("今天下午和晚上怎么排？我想把学习和打游戏都顾上。")
-      });
+      lines.push("还没联网，去设置里填一下接口就能聊。");
+      extraChips.push(
+        {
+          label: "去配接口 ›",
+          onClick: () => openSettingsView("sns")
+        },
+        {
+          label: "先看个参考排法",
+          attr: "data-sns-run-demo",
+          onClick: () => runSnsDemo("今天下午和晚上怎么排？我想把学习和打游戏都顾上。")
+        }
+      );
     } else if (!activeProfile?.model) {
-      lines.push("Key 存好了，点右上角 Navi 检测一下可用模型就能开始。");
+      lines.push("Key 存好了，去设置里点一下检测模型就能开始。");
+      extraChips.push({
+        label: "去选模型 ›",
+        onClick: () => openSettingsView("sns")
+      });
     }
     list.appendChild(buildAiTurnElement({
       lines,
@@ -2504,17 +2531,14 @@ async function sendSnsMessage(rawText) {
 
   const activeProfile = getActiveAIProfile();
   if (!activeProfile?.hasApiKey) {
-    openSnsConfigPanel(true, "api");
-    snsConfigStatusText = "还没填 Key，填完点「检测可用模型」选个模型就能聊。";
-    snsConfigStatusKind = "err";
     runSnsDemo(text);
     return;
   }
   if (!activeProfile?.model) {
-    openSnsConfigPanel(true, "api");
+    openSettingsView("sns");
     snsConfigStatusText = "先点「检测可用模型」挑一个模型。";
     snsConfigStatusKind = "err";
-    renderSns();
+    renderSettings();
     return;
   }
 
@@ -2577,7 +2601,9 @@ function switchView(viewName) {
   document.querySelectorAll(".view").forEach((el) => {
     el.classList.toggle("is-active", el.id === `view-${viewName}`);
   });
-  const navTarget = viewName === "quest" ? "status" : viewName;
+  const navTarget = viewName === "quest" ? "status"
+    : viewName === "settings" ? settingsReturnView
+    : viewName;
   document.querySelectorAll(".nav-item").forEach((btn) => {
     btn.classList.toggle("is-active", btn.dataset.view === navTarget);
   });
@@ -2591,6 +2617,7 @@ function renderAll() {
   if (currentView === "sns") renderSns(true);
   if (currentView === "status") renderStatus();
   if (currentView === "quest") renderQuestDetail();
+  if (currentView === "settings") renderSettings();
 }
 
 function checkBeijingClockTick() {
@@ -2758,32 +2785,26 @@ function bindEvents() {
     ev.target.value = "";
   });
 
-  document.getElementById("btn-reset-today").addEventListener("click", () => {
-    delete appState.days[viewingDateKey];
-    saveState();
-    renderAll();
-    showToast("已清空今日自定义安排");
+  // Unified Settings entry & back
+  document.getElementById("btn-open-settings").addEventListener("click", () => {
+    haptic("selection");
+    openSettingsView("status");
   });
 
-  // SNS (Navi) Multi-Profile & Threads Drawer events
+  document.getElementById("btn-settings-back").addEventListener("click", () => {
+    haptic("selection");
+    switchView(settingsReturnView || "status");
+  });
+
+  // SNS lightweight Threads Drawer events
   document.getElementById("btn-sns-config").addEventListener("click", () => {
     haptic("selection");
     openSnsConfigPanel();
   });
 
-  document.querySelectorAll(".sns-drawer-tab").forEach((tab) => {
-    tab.addEventListener("click", () => {
-      const nextTab = tab.dataset.drawerTab === "api" ? "api" : "threads";
-      if (nextTab === snsDrawerTab) return;
-      snsDrawerTab = nextTab;
-      if (nextTab === "api") {
-        const active = getActiveAIProfile();
-        snsEditingProfileId = active?.id || null;
-        populateProfileFormFields(active);
-      }
-      haptic("selection");
-      renderSns();
-    });
+  document.getElementById("btn-sns-open-settings").addEventListener("click", () => {
+    haptic("selection");
+    openSettingsView("sns");
   });
 
   document.getElementById("btn-sns-new-thread").addEventListener("click", startNewSnsThread);
@@ -2794,7 +2815,7 @@ function bindEvents() {
     snsConfigStatusText = "填写新接口信息后点「保存」或「检测可用模型」。";
     snsConfigStatusKind = "";
     haptic("selection");
-    renderSns();
+    renderSettings();
     document.getElementById("sns-cfg-url")?.focus();
   });
 
@@ -2818,11 +2839,11 @@ function bindEvents() {
       snsConfigStatusText = "头像已更换。";
       snsConfigStatusKind = "ok";
       haptic("success");
-      renderSns();
+      renderSettings();
     } catch {
       snsConfigStatusText = "图片读取失败，换一张试试。";
       snsConfigStatusKind = "err";
-      renderSns();
+      renderSettings();
     }
     ev.target.value = "";
   });
@@ -2838,7 +2859,7 @@ function bindEvents() {
       }
       snsConfigStatusText = "";
       snsConfigStatusKind = "";
-      syncSnsConfigPanelInputs();
+      syncSettingsApiSection();
     });
   });
 
@@ -2882,7 +2903,7 @@ function bindEvents() {
       snsConfigStatusKind = "err";
       haptic("warning");
     }
-    renderSns();
+    renderSettings();
   });
 
   document.getElementById("btn-sns-fetch-models").addEventListener("click", async () => {
@@ -2891,7 +2912,7 @@ function bindEvents() {
     if (!saved?.ok) {
       snsConfigStatusText = saved?.error || "请先填写接口地址与 Key";
       snsConfigStatusKind = "err";
-      renderSns();
+      renderSettings();
       return;
     }
 
@@ -2899,7 +2920,7 @@ function bindEvents() {
     isSnsFetchingModels = true;
     snsConfigStatusText = "正在从接口拉取可用模型列表…";
     snsConfigStatusKind = "";
-    renderSns();
+    renderSettings();
 
     const res = await aiClient.fetchModels(targetId);
     isSnsFetchingModels = false;
@@ -2918,7 +2939,7 @@ function bindEvents() {
       snsConfigStatusKind = "err";
       haptic("warning");
     }
-    renderSns();
+    renderSettings();
   });
 
   document.getElementById("btn-sns-clear-key").addEventListener("click", async () => {
@@ -2937,7 +2958,7 @@ function bindEvents() {
       snsConfigStatusText = "已清除此接口的 Key。";
       snsConfigStatusKind = "";
       haptic("light");
-      renderSns();
+      renderSettings();
     }
   });
 
@@ -2951,7 +2972,7 @@ function bindEvents() {
       snsConfigStatusText = "已删除该接口。";
       snsConfigStatusKind = "";
       haptic("light");
-      renderSns();
+      renderSettings();
     }
   });
 
@@ -2961,7 +2982,7 @@ function bindEvents() {
     if (!saved?.ok) {
       snsConfigStatusText = saved?.error || "请检查接口地址";
       snsConfigStatusKind = "err";
-      renderSns();
+      renderSettings();
       return;
     }
 
@@ -2969,7 +2990,7 @@ function bindEvents() {
     isSnsTesting = true;
     snsConfigStatusText = "正在握手测试…";
     snsConfigStatusKind = "";
-    renderSns();
+    renderSettings();
 
     const result = await aiClient.testConnection(targetId);
     isSnsTesting = false;
@@ -2982,7 +3003,7 @@ function bindEvents() {
       snsConfigStatusKind = "err";
       haptic("warning");
     }
-    renderSns();
+    renderSettings();
   });
 
   document.getElementById("sns-composer-form").addEventListener("submit", (ev) => {
@@ -3024,6 +3045,8 @@ function applyHashRoute() {
     switchView("quest");
   } else if (hash === "sns") {
     switchView("sns");
+  } else if (hash === "settings") {
+    openSettingsView("status");
   } else if (hash === "status") {
     switchView("status");
   } else {
@@ -3085,6 +3108,7 @@ function attachNativeBridge() {
     if (payload?.status) {
       nativeCalendarStatus = payload.status;
       renderToday();
+      if (currentView === "settings") renderSettings();
     }
   });
 
@@ -3111,6 +3135,7 @@ function attachNativeBridge() {
     if (payload?.status) {
       nativeRemindersStatus = payload.status;
       renderToday();
+      if (currentView === "settings") renderSettings();
     }
   });
 
@@ -3134,6 +3159,7 @@ function attachNativeBridge() {
     if (payload?.status) nativeNotificationsStatus = payload.status;
     if (typeof payload?.scheduledCount === "number") nativeNotificationsCount = payload.scheduledCount;
     renderToday();
+    if (currentView === "settings") renderSettings();
   });
 
   onNativeEvent("notificationsScheduled", (payload) => {
@@ -3147,6 +3173,7 @@ function attachNativeBridge() {
       showToast("通知未开启", payload?.error || "请在系统设置允许通知");
     }
     renderToday();
+    if (currentView === "settings") renderSettings();
   });
 
   onNativeEvent("action", handleNativeAction);
@@ -3166,6 +3193,7 @@ async function init() {
         snsEditingProfileId = store.activeProfileId;
       }
       if (currentView === "sns") renderSns();
+      if (currentView === "settings") renderSettings();
     }
   });
   bindEvents();

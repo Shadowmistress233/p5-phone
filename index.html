@@ -110,28 +110,86 @@
         </button>
       </header>
 
-      <!-- Frameless Inline Drawer: Threads (context guard) & Multi-Profile API Config -->
+      <!-- Lightweight Threads Drawer (toggled by tapping Navi; API config lives in Settings) -->
       <div id="sns-config-panel" class="sns-config-panel is-hidden">
-        <div class="sns-drawer-tabs" role="tablist" aria-label="Navi 管理">
-          <button type="button" class="sns-drawer-tab is-active" data-drawer-tab="threads">对话</button>
-          <button type="button" class="sns-drawer-tab" data-drawer-tab="api">接口</button>
-          <label class="plain-link sns-avatar-upload-link">
+        <div class="sns-ctx-row">
+          <span id="sns-ctx-meter" class="sns-ctx-meter">携带 0/10 条 · 自动防超限</span>
+          <div class="sns-drawer-actions">
+            <button type="button" id="btn-sns-new-thread" class="sns-inline-accent">+ 新对话</button>
+            <button type="button" id="btn-sns-open-settings" class="plain-link">接口设置 ›</button>
+          </div>
+        </div>
+        <ul id="sns-threads-list" class="sns-threads-list"></ul>
+      </div>
+
+      <!-- P5 SNS Messenger Stream -->
+      <main id="sns-messages" class="sns-messages" aria-label="与 Navi 的对话">
+        <!-- Populated by app.js -->
+      </main>
+
+      <!-- Minimal Messenger Composer -->
+      <div class="sns-composer-wrap">
+        <form id="sns-composer-form" class="sns-composer-form">
+          <input id="sns-input" class="line-input sns-input" type="text" placeholder="发消息…" autocomplete="off" />
+          <button type="submit" id="btn-sns-send" class="sns-send-btn">发送</button>
+        </form>
+      </div>
+    </section>
+
+    <!-- VIEW 4: STATUS, LEVELS & LONG-TERM QUESTS -->
+    <section id="view-status" class="view view-status" aria-label="状态">
+      <header class="status-hero">
+        <div class="status-hero-left">
+          <h1 class="giant-title">状态</h1>
+          <div class="status-summary">
+            <span id="status-total-level" class="status-total-num">LV.5</span>
+            <span class="status-total-label">五维总等级 · 近 14 天雷达</span>
+          </div>
+        </div>
+        <button type="button" id="btn-open-settings" class="status-settings-link">设置 ›</button>
+      </header>
+
+      <div class="radar-wrap">
+        <svg id="status-radar" class="status-radar" viewBox="0 0 300 246" aria-label="近14天五维平衡"></svg>
+      </div>
+
+      <div id="stat-levels-grid" class="stat-levels-grid" aria-label="永久成长等级"></div>
+
+      <div class="quests-section">
+        <div class="section-head-row">
+          <div class="section-heading">长期委托</div>
+          <div class="section-actions">
+            <button type="button" id="btn-toggle-archived" class="section-action-link">已归档 0</button>
+            <button type="button" id="btn-new-quest" class="section-action-link section-action-accent">+ 新建</button>
+          </div>
+        </div>
+        <ul id="quests-list" class="quests-list"></ul>
+      </div>
+
+      <div class="log-section">
+        <div class="section-heading">最近足迹</div>
+        <ul id="activity-log" class="activity-log"></ul>
+      </div>
+    </section>
+
+    <!-- SUB-VIEW: UNIFIED SETTINGS (FRAMELESS FULL-HEIGHT) -->
+    <section id="view-settings" class="view view-settings" aria-label="设置">
+      <header class="quest-sub-bar">
+        <button type="button" id="btn-settings-back" class="plain-link">‹ 返回</button>
+        <span class="settings-top-tag">设置</span>
+      </header>
+
+      <!-- Section 1: Navi API Profiles & Dynamic Model Discovery -->
+      <div class="settings-section">
+        <div class="section-head-row">
+          <div class="section-heading">Navi 接口与模型</div>
+          <label class="plain-link settings-sub-link">
             换头像
             <input type="file" id="input-navi-avatar" accept="image/*" hidden />
           </label>
         </div>
 
-        <!-- TAB 1: Conversation Threads & Context Window Guard -->
-        <div id="sns-panel-threads" class="sns-panel-body">
-          <div class="sns-ctx-row">
-            <span id="sns-ctx-meter" class="sns-ctx-meter">携带 0/10 条 · 自动滑动防超限</span>
-            <button type="button" id="btn-sns-new-thread" class="sns-inline-accent">+ 新对话</button>
-          </div>
-          <ul id="sns-threads-list" class="sns-threads-list"></ul>
-        </div>
-
-        <!-- TAB 2: Multi-Profile API Keys & Dynamic Model Discovery -->
-        <form id="sns-panel-api" class="sns-panel-body is-hidden">
+        <form id="sns-panel-api" class="sns-panel-body">
           <div class="sns-profiles-bar">
             <div id="sns-profiles-list" class="sns-profiles-list" role="tablist" aria-label="接口配置列表"></div>
             <button type="button" id="btn-sns-add-profile" class="sns-inline-accent">+ 新增</button>
@@ -145,7 +203,7 @@
           <div class="sns-config-fields">
             <div class="field-group">
               <label class="field-label" for="sns-cfg-name">名称</label>
-              <input id="sns-cfg-name" class="line-input" type="text" placeholder="例如：de-sub / Gemini 免费（留空按域名）" />
+              <input id="sns-cfg-name" class="line-input" type="text" placeholder="例如：de-sub / Gemini（留空按域名）" />
             </div>
             <div class="field-group">
               <label class="field-label" for="sns-cfg-url">地址</label>
@@ -179,60 +237,23 @@
         </form>
       </div>
 
-      <!-- P5 SNS Messenger Stream -->
-      <main id="sns-messages" class="sns-messages" aria-label="与 Navi 的对话">
-        <!-- Populated by app.js -->
-      </main>
-
-      <!-- Minimal Messenger Composer -->
-      <div class="sns-composer-wrap">
-        <form id="sns-composer-form" class="sns-composer-form">
-          <input id="sns-input" class="line-input sns-input" type="text" placeholder="发消息…" autocomplete="off" />
-          <button type="submit" id="btn-sns-send" class="sns-send-btn">发送</button>
-        </form>
+      <!-- Section 2: Native iOS Integrations (Calendar, Reminders, Notifications) -->
+      <div id="settings-ios-section" class="settings-section is-hidden">
+        <div class="section-heading">系统联动</div>
+        <div id="settings-ios-list" class="settings-list"></div>
       </div>
-    </section>
 
-    <!-- VIEW 4: STATUS, LEVELS & LONG-TERM QUESTS -->
-    <section id="view-status" class="view view-status" aria-label="状态">
-      <header class="status-hero">
-        <h1 class="giant-title">状态</h1>
-        <div class="status-summary">
-          <span id="status-total-level" class="status-total-num">LV.5</span>
-          <span class="status-total-label">五维总等级 · 近 14 天雷达</span>
+      <!-- Section 3: Data Backup -->
+      <div class="settings-section">
+        <div class="section-heading">数据备份</div>
+        <div class="settings-backup-row">
+          <button type="button" id="btn-export-json" class="plain-link">导出备份</button>
+          <label class="plain-link">
+            导入备份
+            <input type="file" id="input-import-json" accept="application/json" hidden />
+          </label>
         </div>
-      </header>
-
-      <div class="radar-wrap">
-        <svg id="status-radar" class="status-radar" viewBox="0 0 300 246" aria-label="近14天五维平衡"></svg>
       </div>
-
-      <div id="stat-levels-grid" class="stat-levels-grid" aria-label="永久成长等级"></div>
-
-      <div class="quests-section">
-        <div class="section-head-row">
-          <div class="section-heading">长期委托</div>
-          <div class="section-actions">
-            <button type="button" id="btn-toggle-archived" class="section-action-link">已归档 0</button>
-            <button type="button" id="btn-new-quest" class="section-action-link section-action-accent">+ 新建</button>
-          </div>
-        </div>
-        <ul id="quests-list" class="quests-list"></ul>
-      </div>
-
-      <div class="log-section">
-        <div class="section-heading">最近足迹</div>
-        <ul id="activity-log" class="activity-log"></ul>
-      </div>
-
-      <footer class="data-actions">
-        <button type="button" id="btn-export-json" class="plain-link">导出备份</button>
-        <label class="plain-link">
-          导入备份
-          <input type="file" id="input-import-json" accept="application/json" hidden />
-        </label>
-        <button type="button" id="btn-reset-today" class="plain-link plain-link-muted">重置今日</button>
-      </footer>
     </section>
 
     <!-- SUB-VIEW: QUEST DETAIL / EDITOR (FRAMELESS FULL-HEIGHT) -->

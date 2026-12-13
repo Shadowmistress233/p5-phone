@@ -1008,8 +1008,27 @@ a {
 
 .status-hero {
   display: flex;
-  align-items: flex-end;
+  align-items: flex-start;
   justify-content: space-between;
+  gap: 12px;
+}
+
+.status-hero-left {
+  display: flex;
+  align-items: flex-end;
+  gap: 16px;
+}
+
+.status-settings-link {
+  font-size: 14px;
+  font-weight: 900;
+  color: var(--fg-dim);
+  padding: 6px 2px;
+  flex-shrink: 0;
+}
+
+.status-settings-link:active {
+  color: var(--fg);
 }
 
 .giant-title {
@@ -1770,15 +1789,15 @@ a {
   background: var(--yellow);
 }
 
-/* Frameless inline drawer (Threads + Multi-Profile API Config) */
+/* Lightweight Threads Drawer inside SNS (API config moved to Settings) */
 .sns-config-panel {
   flex-shrink: 0;
-  max-height: 78%;
+  max-height: 46%;
   overflow-y: auto;
   -webkit-overflow-scrolling: touch;
   scrollbar-width: none;
   background: var(--bg);
-  padding: 12px 22px 16px;
+  padding: 12px 20px 14px;
   border-bottom: 1px solid #23232D;
   display: flex;
   flex-direction: column;
@@ -1789,38 +1808,84 @@ a {
   display: none;
 }
 
-.sns-drawer-tabs {
-  display: flex;
+.sns-drawer-actions {
+  display: inline-flex;
   align-items: center;
-  gap: 22px;
+  gap: 14px;
+  flex-shrink: 0;
 }
 
-.sns-drawer-tab {
+/* ==========================================================================
+   SUB-VIEW: UNIFIED FRAMELESS SETTINGS
+   ========================================================================== */
+.view-settings {
+  padding: calc(env(safe-area-inset-top, 16px) + 18px) 24px 36px;
+  gap: 28px;
+}
+
+.settings-top-tag {
   font-size: 15px;
   font-weight: 900;
-  color: var(--fg-muted);
-  padding: 4px 0 6px;
-  position: relative;
+  color: var(--fg-dim);
+  letter-spacing: 0.08em;
 }
 
-.sns-drawer-tab.is-active {
+.settings-section {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+
+.settings-sub-link {
+  color: var(--fg-dim);
+}
+
+.settings-list {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+
+.settings-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 14px;
+  padding: 2px 0;
+}
+
+.settings-row-info {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.settings-row-title {
+  font-size: 15px;
+  font-weight: 900;
   color: var(--fg);
 }
 
-.sns-drawer-tab.is-active::after {
-  content: "";
-  position: absolute;
-  left: 0;
-  right: 0;
-  bottom: 0;
-  height: 3px;
-  background: var(--red);
-  transform: skewX(-20deg);
+.settings-row-sub {
+  font-size: 12px;
+  color: var(--fg-dim);
 }
 
-.sns-avatar-upload-link {
-  margin-left: auto;
+.settings-row-action {
+  font-size: 13px;
+  font-weight: 900;
+  color: var(--red);
+  flex-shrink: 0;
+}
+
+.settings-row-action.is-muted {
   color: var(--fg-dim);
+}
+
+.settings-backup-row {
+  display: flex;
+  align-items: center;
+  gap: 26px;
 }
 
 .sns-panel-body {
