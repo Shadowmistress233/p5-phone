@@ -2270,6 +2270,15 @@ a {
   gap: 18px;
 }
 
+.sys-version-foot {
+  margin-top: 28px;
+  font-size: 12px;
+  font-weight: 700;
+  letter-spacing: 0.08em;
+  color: var(--fg-muted);
+  opacity: 0.55;
+}
+
 .settings-list {
   display: flex;
   flex-direction: column;
