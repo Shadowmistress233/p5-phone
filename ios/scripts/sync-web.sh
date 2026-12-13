@@ -14,6 +14,7 @@ rsync -rt --delete --delete-excluded \
     --include='/styles.css' \
     --include='/app.js' \
     --include='/map-svg.js' \
+    --include='/sns-ai.js' \
     --include='/native-bridge.js' \
     --include='/manifest.webmanifest' \
     --include='/icon.svg' \

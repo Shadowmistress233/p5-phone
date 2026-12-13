@@ -1,10 +1,11 @@
-const CACHE_NAME = "p5-phone-v11";
+const CACHE_NAME = "p5-phone-v12";
 const ASSETS = [
   "./",
   "./index.html",
   "./styles.css",
   "./app.js",
   "./map-svg.js",
+  "./sns-ai.js",
   "./native-bridge.js",
   "./manifest.webmanifest",
   "./icon.svg",

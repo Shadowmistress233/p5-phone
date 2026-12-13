@@ -94,6 +94,22 @@ export function syncStateMirror(summary) {
   post("state.sync", summary);
 }
 
+export function requestAIConfig() {
+  post("ai.config.get");
+}
+
+export function saveNativeAIConfig(config) {
+  post("ai.config.save", config);
+}
+
+export function testNativeAIConnection(requestId) {
+  post("ai.test", { requestId });
+}
+
+export function sendNativeAIChat(payload) {
+  post("ai.chat", payload);
+}
+
 export function openExternalUrl(url) {
   post("openUrl", { url });
 }

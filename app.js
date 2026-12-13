@@ -1,5 +1,14 @@
 import { renderMapSvg, resetMapCamera } from "./map-svg.js";
 import {
+  DEFAULT_PROVIDER_PRESETS,
+  loadSnsHistory,
+  saveSnsHistory,
+  clearSnsHistory,
+  buildStrategistSystemPrompt,
+  buildLocalDemoResponse,
+  createAIClient
+} from "./sns-ai.js";
+import {
   isNativeIOS,
   haptic,
   notifyReady,
@@ -93,6 +102,21 @@ let nativeNotificationsCount = 0;
 const WEATHER_CACHE_KEY = "p5-phone-weather-v1";
 let currentWeather = { kind: "sun", temp: null, label: "晴" };
 let mockWeatherOverride = null;
+
+// P5 SNS Strategist AI state
+let snsMessages = loadSnsHistory();
+let snsConfig = {
+  ...DEFAULT_PROVIDER_PRESETS.openai,
+  hasApiKey: false,
+  apiKeyMasked: ""
+};
+let snsDraftProvider = "openai";
+let isSnsConfigOpen = false;
+let isSnsBusy = false;
+let isSnsTesting = false;
+let snsConfigStatusText = "";
+let snsConfigStatusKind = ""; // "" | "ok" | "err"
+let aiClient = null;
 
 /* ==========================================================================
    BEIJING TIME (Asia/Shanghai) HELPERS
@@ -599,7 +623,9 @@ function renderToday() {
   const [ty, tm, td] = scheduleData.countdown.targetDate.split("-").map(Number);
   const [vy, vm, vd] = viewingDateKey.split("-").map(Number);
   const diffDays = Math.round((Date.UTC(ty, tm - 1, td) - Date.UTC(vy, vm - 1, vd)) / 86400000);
-  document.getElementById("countdown-days").textContent = diffDays > 0 ? String(diffDays) : diffDays === 0 ? "0" : "完";
+  const daysEl = document.getElementById("countdown-days");
+  daysEl.textContent = diffDays > 0 ? String(diffDays) : diffDays === 0 ? "0" : "完";
+  daysEl.classList.toggle("is-done", diffDays < 0);
   const unitEl = document.querySelector(".countdown-unit");
   if (unitEl) unitEl.textContent = diffDays >= 0 ? "天" : "";
   document.getElementById("countdown-title").textContent = scheduleData.countdown.title;
@@ -1765,10 +1791,452 @@ function renderRadarSvg(values) {
 }
 
 /* ==========================================================================
+   VIEW 3: P5 SNS STRATEGIST CHAT
+   ========================================================================== */
+function formatBeijingHHMM(bjNow) {
+  return `${String(bjNow.hour).padStart(2, "0")}:${String(bjNow.minute).padStart(2, "0")}`;
+}
+
+function buildSnsContextSnapshot() {
+  const bjNow = getBeijingNow();
+  const todayKey = bjNow.dateKey;
+  const { dow } = parseDateKey(todayKey);
+  const currentIdx = getSlotIndexByHour(bjNow.hour);
+  const currentSlot = scheduleData.slots[currentIdx] || scheduleData.slots[0];
+  const remainingSlots = scheduleData.slots.slice(currentIdx).map((s) => ({ id: s.id, label: s.label }));
+
+  const target = scheduleData.countdown?.targetDate || "2026-12-19";
+  const diffDays = Math.ceil((new Date(`${target}T00:00:00+08:00`) - new Date(`${todayKey}T00:00:00+08:00`)) / 86400000);
+  const countdownText = diffDays > 0 ? `还剩 ${diffDays} 天` : diffDays === 0 ? "就是今天" : "已结束";
+
+  const dayTpl = getEffectiveDayTemplate(todayKey);
+  const slotLines = [];
+  for (const s of scheduleData.slots) {
+    const courses = dayTpl[s.id] || [];
+    const custom = getSlotItems(todayKey, s.id);
+    const parts = [];
+    for (const c of courses) {
+      parts.push(`[课] ${c.time || ""} ${c.title}${c.location ? `(${c.location})` : ""}`);
+    }
+    for (const it of custom) {
+      parts.push(`[${it.done ? "已完成" : "待做"}] ${it.text}${it.locationName ? `@${it.locationName}` : ""}`);
+    }
+    slotLines.push(`- ${s.label}(${s.id}): ${parts.length ? parts.join("；") : "空闲"}`);
+  }
+
+  const reminderLines = [];
+  if (Array.isArray(nativeRemindersItems) && nativeRemindersItems.length > 0) {
+    const todayRems = nativeRemindersItems.filter((r) => r.dueDateKey === todayKey && !r.isCompleted);
+    const inboxRems = getInboxReminders();
+    for (const r of todayRems.slice(0, 8)) {
+      reminderLines.push(`- [今日提醒] ${r.title}${r.dueHHMM ? ` (${r.dueHHMM})` : ""}`);
+    }
+    for (const r of inboxRems.slice(0, 10)) {
+      reminderLines.push(`- [收件箱未排期] ${r.title}${r.listTitle ? ` (${r.listTitle})` : ""}`);
+    }
+  }
+
+  const activeQuests = getQuests()
+    .filter((q) => q.status !== "archived")
+    .map((q) => ({
+      ...q,
+      pct: computeQuestPct(q)
+    }));
+  const questLines = activeQuests.map((q) => {
+    const subs = (q.subtasks || []).map((s) => `${s.label} ${s.current}/${s.target}${s.unit || ""}`).join("，");
+    return `- ${q.title} (id:${q.id}, ${q.pct}%): ${subs}`;
+  });
+
+  const locLines = locationsData.locations
+    .filter((l) => l.unlocked)
+    .map((l) => {
+      const opts = getLocationActivities(l.id).map((o) => o.name).join("、");
+      return `- ${l.name} (id:${l.id}): ${opts || "自由添加"}`;
+    });
+
+  const recentMap = getRecent14DayStats();
+  const statLines = STAT_META.map((s) => {
+    const lv = xpToLevelInfo(appState.stats[s.id] || 0).lv;
+    return `${s.label} Lv.${lv}(近14天+${recentMap[s.id] || 0})`;
+  }).join(" / ");
+
+  return {
+    dateKey: todayKey,
+    weekday: `周${WEEKDAY_KANJI[dow]}`,
+    timeHHMM: formatBeijingHHMM(bjNow),
+    currentSlotId: currentSlot.id,
+    currentSlotLabel: currentSlot.label,
+    remainingSlots,
+    weatherLabel: currentWeather.label || "晴",
+    weatherTemp: currentWeather.temp,
+    rainBonus: currentWeather.kind === "rain",
+    countdownTitle: scheduleData.countdown?.title || "目标日",
+    countdownText,
+    todaySlotsSummary: slotLines.join("\n"),
+    remindersSummary: reminderLines.join("\n"),
+    questsSummary: questLines.join("\n"),
+    locationsSummary: locLines.join("\n"),
+    statsSummary: statLines,
+    activeQuests
+  };
+}
+
+function getSnsGreetingText(snapshot) {
+  const countdownPart = snapshot.countdownText && snapshot.countdownText !== "已结束"
+    ? `，${snapshot.countdownTitle}${snapshot.countdownText}`
+    : "";
+  const rainHint = snapshot.rainBonus ? "长沙有雨（+1♪ 红利），适合先室内推进硬任务。" : "";
+  const topQuest = snapshot.activeQuests?.[0];
+  const questHint = topQuest ? `「${topQuest.title}」当前 ${topQuest.pct}%。` : "";
+  return `当前 ${snapshot.timeHHMM}（${snapshot.currentSlotLabel}）${countdownPart}。${questHint}${rainHint}\n把你现在的精力、待办或者想打游戏的计划丢过来，我直接按时间块排给你选。`;
+}
+
+function syncSnsConfigPanelInputs() {
+  const panel = document.getElementById("sns-config-panel");
+  const urlEl = document.getElementById("sns-cfg-url");
+  const modelEl = document.getElementById("sns-cfg-model");
+  const keyEl = document.getElementById("sns-cfg-key");
+  const hintEl = document.getElementById("sns-cfg-key-hint");
+  const noteEl = document.getElementById("sns-cfg-note");
+  const testBtn = document.getElementById("btn-sns-test");
+
+  if (!panel || !urlEl || !modelEl || !keyEl) return;
+
+  panel.querySelectorAll(".sns-provider-tab").forEach((tab) => {
+    tab.classList.toggle("is-active", tab.dataset.provider === snsDraftProvider);
+  });
+
+  const preset = DEFAULT_PROVIDER_PRESETS[snsDraftProvider] || DEFAULT_PROVIDER_PRESETS.openai;
+  urlEl.placeholder = preset.baseUrl;
+  modelEl.placeholder = preset.model;
+
+  if (hintEl) {
+    hintEl.textContent = snsConfig.hasApiKey ? `已存 ${snsConfig.apiKeyMasked}` : "未配置";
+  }
+
+  if (noteEl) {
+    noteEl.className = `sns-cfg-note${snsConfigStatusKind ? ` is-${snsConfigStatusKind}` : ""}`;
+    if (snsConfigStatusText) {
+      noteEl.textContent = snsConfigStatusText;
+    } else if (snsDraftProvider === "gemini") {
+      noteEl.textContent = "Google AI Studio 免费 Key 若未绑定结算账号，到上限只会停用不扣费；支持原生或 Gemini 中转地址。";
+    } else {
+      noteEl.textContent = isNativeIOS()
+        ? "支持任意 OpenAI 兼容中转站（填根域名或 /v1 均可），Key 仅存本机 iOS Keychain，零 CORS。"
+        : "支持 OpenAI 兼容中转站；若网页版遇浏览器 CORS 拦截，安装到 iPhone 原生 App 后可直接连通。";
+    }
+  }
+
+  if (testBtn) {
+    testBtn.disabled = isSnsTesting;
+    testBtn.textContent = isSnsTesting ? "测试中…" : "测试连接";
+  }
+}
+
+function openSnsConfigPanel(forceState) {
+  isSnsConfigOpen = typeof forceState === "boolean" ? forceState : !isSnsConfigOpen;
+  if (isSnsConfigOpen) {
+    snsDraftProvider = snsConfig.provider === "gemini" ? "gemini" : "openai";
+    const urlEl = document.getElementById("sns-cfg-url");
+    const modelEl = document.getElementById("sns-cfg-model");
+    const keyEl = document.getElementById("sns-cfg-key");
+    if (urlEl) urlEl.value = snsConfig.baseUrl || DEFAULT_PROVIDER_PRESETS[snsDraftProvider].baseUrl;
+    if (modelEl) modelEl.value = snsConfig.model || DEFAULT_PROVIDER_PRESETS[snsDraftProvider].model;
+    if (keyEl) keyEl.value = "";
+    snsConfigStatusText = "";
+    snsConfigStatusKind = "";
+  }
+  renderSns();
+}
+
+function getProposalBadgeLabel(p) {
+  if (p.type === "openMap") return p.locationName || "地图";
+  if (p.type === "openQuest") return "委托";
+  return scheduleData?.slots?.find((s) => s.id === p.slotId)?.label || "今日";
+}
+
+function getProposalActionLabel(p) {
+  if (p.accepted) return p.type === "addSlotTask" ? "已加入 ✓" : "已打开 ✓";
+  if (p.type === "openMap") return "去地图 ›";
+  if (p.type === "openQuest") return "看委托 ›";
+  return "+ 排入 ›";
+}
+
+function acceptSnsProposal(msgId, proposalId) {
+  const msg = snsMessages.find((m) => m.id === msgId);
+  const prop = msg?.proposals?.find((p) => p.id === proposalId);
+  if (!prop) return;
+
+  if (prop.type === "addSlotTask") {
+    if (prop.accepted) return;
+    const todayKey = getBeijingNow().dateKey;
+    viewingDateKey = todayKey;
+    const validSlots = new Set(scheduleData.slots.map((s) => s.id));
+    const targetSlotId = validSlots.has(prop.slotId) ? prop.slotId : getDefaultTargetSlotId();
+    addSlotItem(targetSlotId, {
+      text: prop.title,
+      locationId: prop.locationId || "",
+      locationName: prop.locationName || "",
+      stat: prop.stat || "",
+      points: prop.stat ? (prop.points || 2) : 0
+    });
+    prop.accepted = true;
+    saveSnsHistory(snsMessages);
+    haptic("medium");
+    const slotLabel = scheduleData.slots.find((s) => s.id === targetSlotId)?.label || "今日";
+    showToast(`已排入「${slotLabel}」`, prop.title);
+    renderSns();
+    return;
+  }
+
+  if (prop.type === "openMap") {
+    const loc = locationsData.locations.find(
+      (l) => l.id === prop.locationId || l.name === prop.locationName
+    );
+    prop.accepted = true;
+    saveSnsHistory(snsMessages);
+    if (loc) {
+      selectedLocationId = loc.id;
+      selectedActivityId = getLocationActivities(loc.id)[0]?.id || null;
+      isAddingLocationOpt = false;
+      isManagingLocationOpts = false;
+    }
+    haptic("light");
+    switchView("map");
+    return;
+  }
+
+  if (prop.type === "openQuest") {
+    const q = getQuests().find((item) => item.id === prop.questId) || getQuests().find((item) => item.status !== "archived");
+    prop.accepted = true;
+    saveSnsHistory(snsMessages);
+    haptic("light");
+    if (q) {
+      openQuestDetail(q.id);
+    } else {
+      switchView("status");
+    }
+  }
+}
+
+function renderSns(scrollToBottom = false) {
+  const badge = document.getElementById("sns-conn-badge");
+  const cfgBtn = document.getElementById("btn-sns-config");
+  const panel = document.getElementById("sns-config-panel");
+  const list = document.getElementById("sns-messages");
+  const sendBtn = document.getElementById("btn-sns-send");
+
+  if (!list) return;
+
+  if (badge) {
+    if (snsConfig.hasApiKey) {
+      badge.textContent = `${snsConfig.model || "已接通"}`;
+      badge.classList.add("is-ready");
+    } else {
+      badge.textContent = "未接接口 · 可先演示";
+      badge.classList.remove("is-ready");
+    }
+  }
+
+  if (cfgBtn) cfgBtn.classList.toggle("is-open", isSnsConfigOpen);
+  if (panel) {
+    panel.classList.toggle("is-hidden", !isSnsConfigOpen);
+    if (isSnsConfigOpen) syncSnsConfigPanelInputs();
+  }
+  if (sendBtn) {
+    sendBtn.disabled = isSnsBusy;
+    sendBtn.textContent = isSnsBusy ? "推演…" : "发送";
+  }
+
+  const snapshot = buildSnsContextSnapshot();
+  list.innerHTML = "";
+
+  // Always show a live strategist briefing at top when conversation is empty
+  if (snsMessages.length === 0) {
+    const welcome = document.createElement("article");
+    welcome.className = "sns-msg sns-msg-ai";
+    welcome.innerHTML = `
+      <div class="sns-speaker-row">
+        <span class="sns-speaker-tag">军师</span>
+        <span class="sns-msg-time">${escapeHtml(snapshot.timeHHMM)}</span>
+      </div>
+      <div class="sns-bubble-ai">${escapeHtml(getSnsGreetingText(snapshot))}</div>
+    `;
+    if (!snsConfig.hasApiKey) {
+      const demoStrip = document.createElement("div");
+      demoStrip.className = "sns-demo-strip";
+      demoStrip.innerHTML = `
+        <button type="button" class="sns-demo-btn" data-sns-open-cfg>填写中转站 / Gemini Key</button>
+        <button type="button" class="plain-link" data-sns-run-demo>先看离线演示排期 ›</button>
+      `;
+      demoStrip.querySelector("[data-sns-open-cfg]").addEventListener("click", () => openSnsConfigPanel(true));
+      demoStrip.querySelector("[data-sns-run-demo]").addEventListener("click", () => {
+        runSnsDemo("我现在该怎么排接下来的时间块，既推进主线又留出打游戏的时间？");
+      });
+      welcome.appendChild(demoStrip);
+    }
+    list.appendChild(welcome);
+  } else {
+    for (const msg of snsMessages) {
+      const el = document.createElement("article");
+      const isUser = msg.role === "user";
+      el.className = `sns-msg ${isUser ? "sns-msg-user" : "sns-msg-ai"}`;
+
+      if (isUser) {
+        el.innerHTML = `
+          <div class="sns-bubble-user">${escapeHtml(msg.content)}</div>
+        `;
+      } else {
+        const bubbleClass = msg.isError ? "sns-bubble-ai is-error" : "sns-bubble-ai";
+        el.innerHTML = `
+          <div class="sns-speaker-row">
+            <span class="sns-speaker-tag">军师</span>
+            ${msg.time ? `<span class="sns-msg-time">${escapeHtml(msg.time)}</span>` : ""}
+          </div>
+          <div class="${bubbleClass}">${escapeHtml(msg.content)}</div>
+        `;
+
+        if (Array.isArray(msg.proposals) && msg.proposals.length > 0) {
+          const propWrap = document.createElement("div");
+          propWrap.className = "sns-proposals";
+          for (const p of msg.proposals) {
+            const row = document.createElement("div");
+            row.className = "sns-proposal-row";
+            row.innerHTML = `
+              <div class="sns-proposal-main">
+                <div class="sns-proposal-top">
+                  <span class="sns-proposal-slot">${escapeHtml(getProposalBadgeLabel(p))}</span>
+                  <span class="sns-proposal-title">${escapeHtml(p.title)}</span>
+                </div>
+                ${p.reason ? `<div class="sns-proposal-reason">${escapeHtml(p.reason)}</div>` : ""}
+              </div>
+              <button type="button" class="sns-proposal-btn${p.accepted ? " is-accepted" : ""}">${escapeHtml(getProposalActionLabel(p))}</button>
+            `;
+            row.querySelector(".sns-proposal-btn").addEventListener("click", () => {
+              acceptSnsProposal(msg.id, p.id);
+            });
+            propWrap.appendChild(row);
+          }
+          el.appendChild(propWrap);
+        }
+      }
+      list.appendChild(el);
+    }
+  }
+
+  if (isSnsBusy) {
+    const thinking = document.createElement("article");
+    thinking.className = "sns-msg sns-msg-ai";
+    thinking.innerHTML = `
+      <div class="sns-speaker-row">
+        <span class="sns-speaker-tag">军师</span>
+      </div>
+      <div class="sns-bubble-ai is-thinking">正在结合课表、提醒与进度推演时间块…</div>
+    `;
+    list.appendChild(thinking);
+  }
+
+  if (scrollToBottom) {
+    requestAnimationFrame(() => {
+      list.scrollTop = list.scrollHeight;
+    });
+  }
+}
+
+function runSnsDemo(promptText) {
+  const bjNow = getBeijingNow();
+  const timeStr = formatBeijingHHMM(bjNow);
+  const snapshot = buildSnsContextSnapshot();
+  const demo = buildLocalDemoResponse(promptText, snapshot);
+
+  snsMessages.push({
+    id: `u-${Date.now().toString(36)}`,
+    role: "user",
+    content: promptText,
+    time: timeStr
+  });
+  snsMessages.push({
+    id: `a-${Date.now().toString(36)}`,
+    role: "assistant",
+    content: demo.reply,
+    proposals: demo.proposals,
+    time: timeStr
+  });
+  saveSnsHistory(snsMessages);
+  haptic("light");
+  renderSns(true);
+}
+
+async function sendSnsMessage(rawText) {
+  const text = String(rawText || "").trim();
+  if (!text || isSnsBusy) return;
+
+  if (!snsConfig.hasApiKey) {
+    openSnsConfigPanel(true);
+    snsConfigStatusText = "请先填入中转站或 Gemini API Key，或者点下方「离线演示」先看排期效果。";
+    snsConfigStatusKind = "err";
+    runSnsDemo(text);
+    return;
+  }
+
+  const bjNow = getBeijingNow();
+  const timeStr = formatBeijingHHMM(bjNow);
+  snsMessages.push({
+    id: `u-${Date.now().toString(36)}`,
+    role: "user",
+    content: text,
+    time: timeStr
+  });
+  saveSnsHistory(snsMessages);
+
+  isSnsBusy = true;
+  haptic("light");
+  renderSns(true);
+
+  const snapshot = buildSnsContextSnapshot();
+  const systemPrompt = buildStrategistSystemPrompt(snapshot);
+  const recentTurnMessages = snsMessages
+    .filter((m) => !m.isError)
+    .slice(-10)
+    .map((m) => ({ role: m.role, content: m.content }));
+
+  const res = await aiClient.chat({
+    systemPrompt,
+    messages: recentTurnMessages
+  });
+
+  isSnsBusy = false;
+  const replyTime = formatBeijingHHMM(getBeijingNow());
+  if (res.ok) {
+    snsMessages.push({
+      id: `a-${Date.now().toString(36)}`,
+      role: "assistant",
+      content: res.reply,
+      proposals: res.proposals || [],
+      time: replyTime
+    });
+    haptic("medium");
+  } else {
+    snsMessages.push({
+      id: `e-${Date.now().toString(36)}`,
+      role: "assistant",
+      content: res.error || "军师接口调用失败，请点右上角「接口」检查配置。",
+      proposals: [],
+      isError: true,
+      time: replyTime
+    });
+    haptic("warning");
+  }
+  saveSnsHistory(snsMessages);
+  renderSns(true);
+}
+
+/* ==========================================================================
    NAVIGATION, CLOCK SYNC & EVENTS
    ========================================================================== */
 function switchView(viewName) {
   currentView = viewName;
+  document.getElementById("app")?.classList.toggle("is-sns", viewName === "sns");
   document.querySelectorAll(".view").forEach((el) => {
     el.classList.toggle("is-active", el.id === `view-${viewName}`);
   });
@@ -1783,6 +2251,7 @@ function renderAll() {
   if (!scheduleData || !locationsData || !questsData) return;
   renderToday();
   if (currentView === "map") renderMap();
+  if (currentView === "sns") renderSns(true);
   if (currentView === "status") renderStatus();
   if (currentView === "quest") renderQuestDetail();
 }
@@ -1959,6 +2428,138 @@ function bindEvents() {
     showToast("已清空今日自定义安排");
   });
 
+  // SNS Strategist events
+  document.getElementById("btn-sns-config").addEventListener("click", () => {
+    haptic("selection");
+    openSnsConfigPanel();
+  });
+
+  document.getElementById("btn-sns-clear").addEventListener("click", () => {
+    if (snsMessages.length === 0) return;
+    snsMessages = [];
+    clearSnsHistory();
+    haptic("light");
+    renderSns();
+    showToast("已清空军师对话");
+  });
+
+  document.querySelectorAll(".sns-provider-tab").forEach((tab) => {
+    tab.addEventListener("click", () => {
+      const nextProvider = tab.dataset.provider === "gemini" ? "gemini" : "openai";
+      if (nextProvider === snsDraftProvider) return;
+      snsDraftProvider = nextProvider;
+      const preset = DEFAULT_PROVIDER_PRESETS[nextProvider];
+      const urlEl = document.getElementById("sns-cfg-url");
+      const modelEl = document.getElementById("sns-cfg-model");
+      if (urlEl) {
+        urlEl.value = snsConfig.provider === nextProvider && snsConfig.baseUrl ? snsConfig.baseUrl : preset.baseUrl;
+      }
+      if (modelEl) {
+        modelEl.value = snsConfig.provider === nextProvider && snsConfig.model ? snsConfig.model : preset.model;
+      }
+      snsConfigStatusText = "";
+      snsConfigStatusKind = "";
+      syncSnsConfigPanelInputs();
+    });
+  });
+
+  document.getElementById("sns-config-panel").addEventListener("submit", async (ev) => {
+    ev.preventDefault();
+    const urlVal = document.getElementById("sns-cfg-url").value.trim();
+    const modelVal = document.getElementById("sns-cfg-model").value.trim();
+    const keyVal = document.getElementById("sns-cfg-key").value.trim();
+
+    const res = await aiClient.saveConfig({
+      provider: snsDraftProvider,
+      baseUrl: urlVal,
+      model: modelVal,
+      apiKey: keyVal
+    });
+    if (res?.ok) {
+      document.getElementById("sns-cfg-key").value = "";
+      snsConfigStatusText = "配置已保存，可点「测试连接」验证。";
+      snsConfigStatusKind = "ok";
+      haptic("success");
+      showToast("军师接口已保存", snsConfig.model || "");
+    } else {
+      snsConfigStatusText = res?.error || "保存失败，请检查地址格式。";
+      snsConfigStatusKind = "err";
+      haptic("warning");
+    }
+    renderSns();
+  });
+
+  document.getElementById("btn-sns-clear-key").addEventListener("click", async () => {
+    const res = await aiClient.saveConfig({
+      provider: snsDraftProvider,
+      baseUrl: document.getElementById("sns-cfg-url").value.trim(),
+      model: document.getElementById("sns-cfg-model").value.trim(),
+      clearApiKey: true
+    });
+    if (res?.ok) {
+      document.getElementById("sns-cfg-key").value = "";
+      snsConfigStatusText = "已清除本机保存的 API Key。";
+      snsConfigStatusKind = "";
+      haptic("light");
+      renderSns();
+    }
+  });
+
+  document.getElementById("btn-sns-test").addEventListener("click", async () => {
+    if (isSnsTesting) return;
+    // Save current inputs first so user can test immediately without clicking Save twice
+    const urlVal = document.getElementById("sns-cfg-url").value.trim();
+    const modelVal = document.getElementById("sns-cfg-model").value.trim();
+    const keyVal = document.getElementById("sns-cfg-key").value.trim();
+    const saved = await aiClient.saveConfig({
+      provider: snsDraftProvider,
+      baseUrl: urlVal,
+      model: modelVal,
+      apiKey: keyVal
+    });
+    if (!saved?.ok) {
+      snsConfigStatusText = saved?.error || "请检查接口地址";
+      snsConfigStatusKind = "err";
+      renderSns();
+      return;
+    }
+    if (keyVal) document.getElementById("sns-cfg-key").value = "";
+
+    isSnsTesting = true;
+    snsConfigStatusText = "正在向接口发送握手测试…";
+    snsConfigStatusKind = "";
+    renderSns();
+
+    const result = await aiClient.testConnection();
+    isSnsTesting = false;
+    if (result?.ok) {
+      snsConfigStatusText = `连接成功 (${result.latencyMs ?? 0}ms · ${result.model || snsConfig.model})`;
+      snsConfigStatusKind = "ok";
+      haptic("success");
+    } else {
+      snsConfigStatusText = result?.error || "连接失败，请核对地址、模型名与 Key。";
+      snsConfigStatusKind = "err";
+      haptic("warning");
+    }
+    renderSns();
+  });
+
+  document.getElementById("sns-composer-form").addEventListener("submit", (ev) => {
+    ev.preventDefault();
+    const input = document.getElementById("sns-input");
+    const val = input.value.trim();
+    if (!val) return;
+    input.value = "";
+    sendSnsMessage(val);
+  });
+
+  document.querySelectorAll(".sns-quick-link").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      const prompt = btn.dataset.prompt;
+      if (prompt) sendSnsMessage(prompt);
+    });
+  });
+
   document.addEventListener("visibilitychange", () => {
     if (document.visibilityState === "visible") checkBeijingClockTick();
   });
@@ -1987,6 +2588,8 @@ function applyHashRoute() {
     isEditingQuest = mode === "edit";
     deleteConfirmArmed = false;
     switchView("quest");
+  } else if (hash === "sns") {
+    switchView("sns");
   } else if (hash === "status") {
     switchView("status");
   } else {
@@ -2122,6 +2725,13 @@ function attachNativeBridge() {
 }
 
 async function init() {
+  aiClient = createAIClient({
+    onConfigUpdate(cfg) {
+      snsConfig = { ...snsConfig, ...cfg };
+      if (!isSnsConfigOpen) snsDraftProvider = snsConfig.provider === "gemini" ? "gemini" : "openai";
+      if (currentView === "sns") renderSns();
+    }
+  });
   bindEvents();
   const [schedRes, locRes, questsRes] = await Promise.all([
     fetch("./data/schedule.json"),
@@ -2150,6 +2760,7 @@ async function init() {
   window.addEventListener("hashchange", applyHashRoute);
   applyHashRoute();
   attachNativeBridge();
+  aiClient.initConfig();
   refreshChangshaWeather();
 
   const canUseSW = "serviceWorker" in navigator && (

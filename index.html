@@ -99,7 +99,78 @@
       </aside>
     </section>
 
-    <!-- VIEW 3: STATUS, LEVELS & LONG-TERM QUESTS -->
+    <!-- VIEW 3: P5 SNS STRATEGIST CHAT -->
+    <section id="view-sns" class="view view-sns" aria-label="SNS">
+      <header class="sns-header-band">
+        <div class="sns-title-block">
+          <h1 class="sns-giant-title">SNS</h1>
+          <div class="sns-role-meta">
+            <span class="sns-role-tag">冷静军师</span>
+            <span id="sns-conn-badge" class="sns-conn-badge">未接接口</span>
+          </div>
+        </div>
+        <div class="sns-header-actions">
+          <button type="button" id="btn-sns-clear" class="sns-head-btn">清空</button>
+          <button type="button" id="btn-sns-config" class="sns-head-btn sns-head-btn-primary">接口</button>
+        </div>
+      </header>
+
+      <!-- Frameless Inline API Config Drawer (OpenAI Relay / Gemini Compatible) -->
+      <form id="sns-config-panel" class="sns-config-panel is-hidden">
+        <div class="sns-provider-tabs" role="tablist" aria-label="接口模式">
+          <button type="button" class="sns-provider-tab is-active" data-provider="openai">OpenAI 兼容 / 中转站</button>
+          <button type="button" class="sns-provider-tab" data-provider="gemini">Google Gemini</button>
+        </div>
+
+        <div class="sns-config-fields">
+          <div class="field-group">
+            <label class="field-label" for="sns-cfg-url">接口地址 Base URL</label>
+            <input id="sns-cfg-url" class="line-input" type="url" inputmode="url" autocapitalize="off" autocorrect="off" spellcheck="false" placeholder="https://api.openai.com/v1" />
+          </div>
+          <div class="field-group">
+            <label class="field-label" for="sns-cfg-model">模型 Model</label>
+            <input id="sns-cfg-model" class="line-input" type="text" autocapitalize="off" autocorrect="off" spellcheck="false" placeholder="gpt-4o-mini" />
+          </div>
+          <div class="field-group">
+            <label class="field-label" for="sns-cfg-key">
+              API Key <span id="sns-cfg-key-hint" class="sns-key-hint"></span>
+            </label>
+            <input id="sns-cfg-key" class="line-input" type="password" autocapitalize="off" autocorrect="off" spellcheck="false" placeholder="粘贴 API Key（留空保留已存）" />
+          </div>
+        </div>
+
+        <div id="sns-cfg-note" class="sns-cfg-note"></div>
+
+        <div class="sns-config-actions">
+          <button type="submit" class="sns-cfg-save">保存配置</button>
+          <button type="button" id="btn-sns-test" class="plain-link">测试连接</button>
+          <button type="button" id="btn-sns-clear-key" class="plain-link plain-link-muted">清除 Key</button>
+        </div>
+      </form>
+
+      <!-- P5 Comic Speech Stream -->
+      <main id="sns-messages" class="sns-messages" aria-label="军师对话记录">
+        <!-- Populated by app.js -->
+      </main>
+
+      <!-- Frameless Bottom Composer -->
+      <div class="sns-composer-wrap">
+        <div id="sns-quick-prompts" class="sns-quick-prompts" aria-label="快捷提问">
+          <button type="button" class="sns-quick-link" data-prompt="我现在该怎么排接下来的时间块？">怎么排今天</button>
+          <span class="sns-quick-sep" aria-hidden="true">/</span>
+          <button type="button" class="sns-quick-link" data-prompt="我想把期末学习和打游戏都安排明白，别内耗，直接帮我分时间块。">学习+游戏</button>
+          <span class="sns-quick-sep" aria-hidden="true">/</span>
+          <button type="button" class="sns-quick-link" data-prompt="结合我的提醒事项和 CS61C 进度，选 2 件最该优先搞定的事排进去。">清待办优先级</button>
+        </div>
+
+        <form id="sns-composer-form" class="sns-composer-form">
+          <input id="sns-input" class="line-input sns-input" type="text" placeholder="丢给军师：精力、待办或想干嘛…" autocomplete="off" />
+          <button type="submit" id="btn-sns-send" class="sns-send-btn">发送</button>
+        </form>
+      </div>
+    </section>
+
+    <!-- VIEW 4: STATUS, LEVELS & LONG-TERM QUESTS -->
     <section id="view-status" class="view view-status" aria-label="状态">
       <header class="status-hero">
         <h1 class="giant-title">状态</h1>
@@ -220,6 +291,12 @@
           <path fill="currentColor" d="M228.92,49.69a8,8,0,0,0-6.86-1.45L160.93,63.52,99.58,32.84a8,8,0,0,0-5.52-.6l-64,16A8,8,0,0,0,24,56V200a8,8,0,0,0,9.94,7.76l61.13-15.28,61.35,30.68A8.15,8.15,0,0,0,160,224a8,8,0,0,0,1.94-.24l64-16A8,8,0,0,0,232,200V56A8,8,0,0,0,228.92,49.69ZM104,52.94l48,24V203.06l-48-24Z"/>
         </svg>
         <span>地图</span>
+      </button>
+      <button type="button" class="nav-item" data-view="sns">
+        <svg class="nav-icon" viewBox="0 0 256 256" aria-hidden="true">
+          <path fill="currentColor" d="M128,24A104,104,0,0,0,36.18,176.88L24.83,210.93a16,16,0,0,0,20.24,20.24l34.05-11.35A104,104,0,1,0,128,24ZM84,140a12,12,0,1,1,12-12A12,12,0,0,1,84,140Zm44,0a12,12,0,1,1,12-12A12,12,0,0,1,128,140Zm44,0a12,12,0,1,1,12-12A12,12,0,0,1,172,140Z"/>
+        </svg>
+        <span>SNS</span>
       </button>
       <button type="button" class="nav-item" data-view="status">
         <svg class="nav-icon" viewBox="0 0 256 256" aria-hidden="true">

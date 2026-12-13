@@ -1,4 +1,4 @@
-# P5 Phone — Native Swift ↔ WebView Bridge Contract (V2)
+# P5 Phone — Native Swift ↔ WebView Bridge Contract (V3)
 
 ## 1. Local Asset Serving (Zero CORS, Zero Local Server)
 - Native iOS shell registers a `WKURLSchemeHandler` for scheme `p5app`.
@@ -26,6 +26,10 @@ Every message is a JSON object `{ type: string, ... }`:
 | `notifications.requestAndSchedule` | `{ items: [{ id, title, body, hour, minute, repeats? }] }` | Requests `UNUserNotificationCenter` alert/sound/badge authorization, clears old `p5-slot-*` pending requests, schedules the provided local notifications (in `Asia/Shanghai`), replies `notificationsScheduled`. |
 | `notifications.clear` | `{}` | Removes all pending `p5-slot-*` notifications and replies `notificationsStatus`. |
 | `state.sync` | `{ dateKey, currentSlotId, quests, locations }` | Persists lightweight JSON snapshot to `UserDefaults.standard` (`p5_phone_native_mirror_v1`). |
+| `ai.config.get` | `{}` | Replies with `aiConfig` (`provider`, `baseUrl`, `model`, `hasApiKey`, `apiKeyMasked` — never returns plaintext key). |
+| `ai.config.save` | `{ provider: "openai" \| "gemini", baseUrl?, model?, apiKey?, clearApiKey? }` | Saves `provider`/`baseUrl`/`model` to `UserDefaults` and stores `apiKey` securely in iOS Keychain (keeps existing key if `apiKey` omitted/empty unless `clearApiKey: true`). Replies with `aiConfigSaved`. |
+| `ai.test` | `{ requestId: string }` | Sends a lightweight ping completion to the configured provider via `URLSession` (zero CORS), replies with `aiTestResult`. |
+| `ai.chat` | `{ requestId: string, systemPrompt: string, messages: [{ role: "user" \| "assistant", content: string }] }` | Calls OpenAI-compatible `/chat/completions` or Google Gemini `generateContent` via `URLSession`, parses structured JSON `{ reply, proposals }` with graceful plain-text fallback, and replies with `aiChatResult`. |
 | `openUrl` | `{ url: string }` | Opens external URL via `UIApplication.shared.open`. |
 
 ## 3. Swift → JS Events (`window.__P5_NATIVE__.onNativeMessage(payload)`)
@@ -41,4 +45,8 @@ Every message is a JSON object `{ type: string, ... }`:
 | `reminderCreated` | `{ ok, title?, error? }` | Toast confirmation. |
 | `notificationsStatus` | `{ status, scheduledCount? }` | Updates notification toggle button state. |
 | `notificationsScheduled` | `{ ok, status, count, error? }` | Toast confirmation of scheduled slot reminders. |
+| `aiConfig` | `{ provider, baseUrl, model, hasApiKey, apiKeyMasked }` | Updates SNS API settings UI without exposing plaintext API keys. |
+| `aiConfigSaved` | `{ ok, config, error? }` | Confirms saved API provider/relay configuration. |
+| `aiTestResult` | `{ requestId, ok, latencyMs?, model?, error? }` | Displays connection test latency or error in SNS settings. |
+| `aiChatResult` | `{ requestId, ok, reply?, proposals?, error? }` | Renders AI strategist bubble and selectively acceptable action proposals in SNS. |
 | `action` | `{ action: "openMap" \| "addTask" \| "stepQuest" \| "openToday", ... }` | Executes Shortcut / URL / notification tap action immediately. |

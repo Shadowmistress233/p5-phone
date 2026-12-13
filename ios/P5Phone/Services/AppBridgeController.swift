@@ -34,6 +34,7 @@ final class AppBridgeController: ObservableObject {
     private let calendar = CalendarService()
     private let reminders = RemindersService()
     private let notifications = NotificationService.shared
+    private let aiChat = AIChatService()
     private weak var webView: WKWebView?
     private var isReady = false
     private var pendingActions: [Action] = []
@@ -126,6 +127,7 @@ final class AppBridgeController: ObservableObject {
                 sendCalendarEvents(for: calendar.todayKey())
             }
             sendRemindersStatus()
+            send("aiConfig", aiChat.publicConfigPayload())
             Task {
                 if reminders.status == .authorized {
                     await sendRemindersList(for: calendar.todayKey())
@@ -185,6 +187,54 @@ final class AppBridgeController: ObservableObject {
             Task {
                 await notifications.clearScheduled()
                 await sendNotificationsStatus()
+            }
+        case "ai.config.get":
+            send("aiConfig", aiChat.publicConfigPayload())
+        case "ai.config.save":
+            var fields: [String: Any] = ["ok": true]
+            do {
+                try aiChat.saveConfig(payload)
+            } catch {
+                fields["ok"] = false
+                fields["error"] = error.localizedDescription
+            }
+            fields["config"] = aiChat.publicConfigPayload()
+            send("aiConfigSaved", fields)
+        case "ai.test":
+            guard let requestId = payload["requestId"] as? String else { return }
+            Task { [weak self, weak webView] in
+                guard let self else { return }
+                let result = await aiChat.testConnection()
+                guard let webView, self.webView === webView else { return }
+                var fields: [String: Any] = [
+                    "requestId": requestId, "ok": result.ok, "latencyMs": result.latencyMs, "model": result.model
+                ]
+                if let error = result.error { fields["error"] = error }
+                send("aiTestResult", fields)
+            }
+        case "ai.chat":
+            guard let requestId = payload["requestId"] as? String else { return }
+            guard let systemPrompt = payload["systemPrompt"] as? String,
+                  let messages = payload["messages"] as? [[String: String]],
+                  messages.allSatisfy({ message in
+                      (message["role"] == "user" || message["role"] == "assistant") && message["content"] != nil
+                  }) else {
+                send("aiChatResult", ["requestId": requestId, "ok": false, "error": "AI 对话消息格式无效。"])
+                return
+            }
+            Task { [weak self, weak webView] in
+                guard let self else { return }
+                var fields: [String: Any] = ["requestId": requestId, "ok": true]
+                do {
+                    let result = try await aiChat.chat(systemPrompt: systemPrompt, messages: messages)
+                    fields["reply"] = result.reply
+                    fields["proposals"] = result.proposals
+                } catch {
+                    fields["ok"] = false
+                    fields["error"] = error.localizedDescription
+                }
+                guard let webView, self.webView === webView else { return }
+                send("aiChatResult", fields)
             }
         case "state.sync":
             var snapshot = payload
