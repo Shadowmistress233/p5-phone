@@ -398,12 +398,12 @@ final class AIChatService {
         switch config.provider {
         case .openai:
             body = [
-                "model": config.model, "temperature": 0.4,
+                "model": config.model, "temperature": 0.6,
                 "messages": [["role": "system", "content": systemPrompt]] + messages
             ]
             if test { body["max_tokens"] = 8 }
         case .gemini:
-            var generation: [String: Any] = ["temperature": 0.4]
+            var generation: [String: Any] = ["temperature": 0.6]
             if test {
                 generation["maxOutputTokens"] = 8
             } else {

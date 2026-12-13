@@ -160,6 +160,21 @@ a {
   padding-top: 8px;
 }
 
+.countdown-trigger {
+  display: inline-flex;
+  flex-direction: column;
+  align-items: flex-end;
+  text-align: right;
+  padding: 2px 0;
+  cursor: pointer;
+  transition: opacity 0.14s ease, transform 0.14s ease;
+}
+
+.countdown-trigger:active {
+  opacity: 0.72;
+  transform: scale(0.97);
+}
+
 .countdown-num-row {
   display: flex;
   align-items: baseline;
@@ -2275,6 +2290,167 @@ a {
   letter-spacing: 0.08em;
   color: var(--fg-muted);
   opacity: 0.55;
+}
+
+/* ==========================================================================
+   SUB-VIEW: PALACE / EXAM COUNTDOWN QUEUE
+   ========================================================================== */
+.view-palace {
+  padding: calc(env(safe-area-inset-top, 16px) + 18px) 24px 36px;
+  gap: 24px;
+}
+
+.palace-hero {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.palace-sub {
+  font-size: 13px;
+  font-weight: 500;
+  color: var(--fg-dim);
+  line-height: 1.45;
+}
+
+.palace-add-form {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+
+.palace-add-row {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+
+.palace-title-input {
+  flex: 1.35;
+  min-width: 0;
+}
+
+.palace-date-input {
+  flex: 0.9;
+  min-width: 128px;
+  color-scheme: dark;
+  font-size: 14px;
+}
+
+.palace-submit-btn {
+  width: 100%;
+  font-size: 15px;
+  padding: 12px 18px;
+}
+
+.palace-section {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.palace-cleared-count {
+  font-family: var(--font-display);
+  font-size: 18px;
+  color: var(--fg-muted);
+}
+
+.palace-list {
+  list-style: none;
+  display: flex;
+  flex-direction: column;
+}
+
+.palace-item {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 14px 0;
+  border-bottom: 1px solid #1C1C24;
+}
+
+.palace-item-main {
+  display: flex;
+  align-items: baseline;
+  gap: 12px;
+  min-width: 0;
+  flex: 1;
+}
+
+.palace-days {
+  font-family: var(--font-display);
+  font-size: 24px;
+  line-height: 1;
+  color: var(--red);
+  min-width: 52px;
+  flex-shrink: 0;
+}
+
+.palace-days.is-cleared {
+  font-size: 16px;
+  letter-spacing: 0.06em;
+  color: var(--fg);
+  background: var(--red);
+  padding: 3px 8px;
+  min-width: 0;
+  clip-path: polygon(6% 0%, 100% 0%, 94% 100%, 0% 100%);
+}
+
+.palace-days.is-overdue {
+  color: var(--yellow);
+  font-family: var(--font-sans);
+  font-size: 14px;
+  font-weight: 800;
+}
+
+.palace-info {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.palace-title {
+  font-size: 17px;
+  font-weight: 800;
+  color: var(--fg);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.palace-item.is-cleared .palace-title {
+  color: var(--fg-dim);
+}
+
+.palace-date {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--fg-muted);
+}
+
+.palace-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 12px;
+  flex-shrink: 0;
+}
+
+.palace-clear-btn {
+  background: var(--red);
+  color: var(--fg);
+  font-family: var(--font-display);
+  font-size: 13px;
+  letter-spacing: 0.08em;
+  padding: 5px 11px;
+  clip-path: polygon(8% 0%, 100% 0%, 92% 100%, 0% 100%);
+}
+
+.palace-empty {
+  padding: 10px 0;
+  font-size: 14px;
+  color: var(--fg-muted);
 }
 
 .settings-list {

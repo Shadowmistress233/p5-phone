@@ -60,6 +60,8 @@ const DEFAULT_STATE = {
   locationActivities: null,
   // User-editable quests (seeded from quests.json)
   quests: null,
+  // User-editable Palace / Exam countdown queue (seeded from schedule.json countdown)
+  palaces: null,
   // dayKey ("YYYY-MM-DD") -> { [slotId]: { items: [{ id, text, locationId?, locationName?, stat?, points?, done, xpGranted? }] } }
   days: {},
   logs: []
@@ -314,6 +316,7 @@ function loadState() {
       locations: Array.isArray(parsed.locations) ? parsed.locations : null,
       locationActivities: fromLegacy ? null : (parsed.locationActivities || null),
       quests: Array.isArray(parsed.quests) ? parsed.quests : null,
+      palaces: Array.isArray(parsed.palaces) ? parsed.palaces : null,
       days: fromLegacy ? {} : (parsed.days || {}),
       logs: Array.isArray(parsed.logs) ? parsed.logs : []
     };
@@ -734,16 +737,33 @@ function renderToday() {
 
   renderP5HudCollage(viewingDateKey, hudSlotId);
 
-  // Countdown (strictly by dateKey difference)
-  const [ty, tm, td] = scheduleData.countdown.targetDate.split("-").map(Number);
-  const [vy, vm, vd] = viewingDateKey.split("-").map(Number);
-  const diffDays = Math.round((Date.UTC(ty, tm - 1, td) - Date.UTC(vy, vm - 1, vd)) / 86400000);
+  // Countdown (from editable Palace / Exam queue)
+  const primaryPalace = getPrimaryPalace(viewingDateKey);
   const daysEl = document.getElementById("countdown-days");
-  daysEl.textContent = diffDays > 0 ? String(diffDays) : diffDays === 0 ? "0" : "完";
-  daysEl.classList.toggle("is-done", diffDays < 0);
   const unitEl = document.querySelector(".countdown-unit");
-  if (unitEl) unitEl.textContent = diffDays >= 0 ? "天" : "";
-  document.getElementById("countdown-title").textContent = scheduleData.countdown.title;
+  const titleEl = document.getElementById("countdown-title");
+  if (primaryPalace) {
+    const diffDays = computeDaysDiff(viewingDateKey, primaryPalace.targetDate);
+    if (diffDays > 0) {
+      daysEl.textContent = String(diffDays);
+      daysEl.classList.remove("is-done");
+      if (unitEl) unitEl.textContent = "天";
+    } else if (diffDays === 0) {
+      daysEl.textContent = "今";
+      daysEl.classList.add("is-done");
+      if (unitEl) unitEl.textContent = "";
+    } else {
+      daysEl.textContent = "完";
+      daysEl.classList.add("is-done");
+      if (unitEl) unitEl.textContent = "";
+    }
+    titleEl.textContent = primaryPalace.title;
+  } else {
+    daysEl.textContent = "CLEAR";
+    daysEl.classList.add("is-done");
+    if (unitEl) unitEl.textContent = "";
+    titleEl.textContent = "点此设下一目标";
+  }
 
   const stream = document.getElementById("slots-stream");
   stream.innerHTML = "";
@@ -2105,6 +2125,152 @@ function renderRadarSvg(values) {
 }
 
 /* ==========================================================================
+   PALACE / EXAM COUNTDOWN QUEUE & CLEAR ARCHIVE
+   ========================================================================== */
+function computeDaysDiff(fromDateKey, toDateKey) {
+  const [fy, fm, fd] = String(fromDateKey || "").split("-").map(Number);
+  const [ty, tm, td] = String(toDateKey || "").split("-").map(Number);
+  if (!fy || !ty) return 0;
+  return Math.round((Date.UTC(ty, tm - 1, td) - Date.UTC(fy, fm - 1, fd)) / 86400000);
+}
+
+function getPalaces() {
+  if (!Array.isArray(appState.palaces)) {
+    const seed = scheduleData?.countdown;
+    appState.palaces = seed
+      ? [{
+          id: seed.id || "palace-seed",
+          title: seed.title || "目标日",
+          targetDate: seed.targetDate || "2026-12-19",
+          status: "active",
+          clearedAt: null
+        }]
+      : [];
+    saveState();
+  }
+  return appState.palaces;
+}
+
+function getActivePalacesSorted() {
+  return getPalaces()
+    .filter((p) => p.status !== "cleared")
+    .sort((a, b) => String(a.targetDate).localeCompare(String(b.targetDate)));
+}
+
+function getPrimaryPalace(referenceDateKey) {
+  const active = getActivePalacesSorted();
+  if (active.length === 0) return null;
+  const upcoming = active.find((p) => computeDaysDiff(referenceDateKey, p.targetDate) >= 0);
+  return upcoming || active[active.length - 1];
+}
+
+function openPalaceView() {
+  const dateInput = document.getElementById("input-palace-date");
+  if (dateInput && !dateInput.value) {
+    dateInput.value = shiftDateKey(getBeijingNow().dateKey, 14);
+  }
+  switchView("palace");
+}
+
+function renderPalaceView() {
+  const activeList = document.getElementById("palace-active-list");
+  const clearedSection = document.getElementById("palace-cleared-section");
+  const clearedList = document.getElementById("palace-cleared-list");
+  const clearedCount = document.getElementById("palace-cleared-count");
+  if (!activeList || !clearedList) return;
+
+  const todayKey = getBeijingNow().dateKey;
+  const active = getActivePalacesSorted();
+  const cleared = getPalaces()
+    .filter((p) => p.status === "cleared")
+    .sort((a, b) => String(b.clearedAt || b.targetDate).localeCompare(String(a.clearedAt || a.targetDate)));
+
+  activeList.innerHTML = "";
+  if (active.length === 0) {
+    activeList.innerHTML = `<li class="palace-empty">当前没有进行中的倒计时，在上面加一场考试或阶段目标吧。</li>`;
+  } else {
+    for (const p of active) {
+      const diff = computeDaysDiff(todayKey, p.targetDate);
+      const daysLabel = diff > 0 ? `${diff}天` : diff === 0 ? "今天" : "已到期";
+      const daysClass = diff < 0 ? "palace-days is-overdue" : "palace-days";
+      const li = document.createElement("li");
+      li.className = "palace-item";
+      li.innerHTML = `
+        <div class="palace-item-main">
+          <span class="${daysClass}">${escapeHtml(daysLabel)}</span>
+          <div class="palace-info">
+            <span class="palace-title">${escapeHtml(p.title)}</span>
+            <span class="palace-date">${escapeHtml(p.targetDate)}</span>
+          </div>
+        </div>
+        <div class="palace-actions">
+          <button type="button" class="palace-clear-btn">CLEAR</button>
+          <button type="button" class="plain-link plain-link-muted" aria-label="删除">×</button>
+        </div>
+      `;
+      li.querySelector(".palace-clear-btn").addEventListener("click", () => {
+        p.status = "cleared";
+        p.clearedAt = todayKey;
+        saveState();
+        haptic("heavy");
+        showToast("已攻克", `${p.title} · CLEAR`);
+        renderToday();
+        renderPalaceView();
+      });
+      li.querySelector(".plain-link-muted").addEventListener("click", () => {
+        appState.palaces = getPalaces().filter((item) => item.id !== p.id);
+        saveState();
+        haptic("light");
+        renderToday();
+        renderPalaceView();
+      });
+      activeList.appendChild(li);
+    }
+  }
+
+  clearedSection.classList.toggle("is-hidden", cleared.length === 0);
+  if (clearedCount) clearedCount.textContent = String(cleared.length);
+  clearedList.innerHTML = "";
+  for (const p of cleared) {
+    const li = document.createElement("li");
+    li.className = "palace-item is-cleared";
+    li.innerHTML = `
+      <div class="palace-item-main">
+        <span class="palace-days is-cleared">CLEAR</span>
+        <div class="palace-info">
+          <span class="palace-title">${escapeHtml(p.title)}</span>
+          <span class="palace-date">${escapeHtml(p.targetDate)}</span>
+        </div>
+      </div>
+      <div class="palace-actions">
+        <button type="button" class="plain-link palace-review-btn">复盘 ›</button>
+        <button type="button" class="plain-link plain-link-muted palace-restore-btn">恢复</button>
+        <button type="button" class="plain-link plain-link-muted palace-del-btn" aria-label="删除">×</button>
+      </div>
+    `;
+    li.querySelector(".palace-review-btn").addEventListener("click", () => {
+      triggerNaviPhaseReview(p.title);
+    });
+    li.querySelector(".palace-restore-btn").addEventListener("click", () => {
+      p.status = "active";
+      p.clearedAt = null;
+      saveState();
+      haptic("selection");
+      renderToday();
+      renderPalaceView();
+    });
+    li.querySelector(".palace-del-btn").addEventListener("click", () => {
+      appState.palaces = getPalaces().filter((item) => item.id !== p.id);
+      saveState();
+      haptic("light");
+      renderToday();
+      renderPalaceView();
+    });
+    clearedList.appendChild(li);
+  }
+}
+
+/* ==========================================================================
    VIEW 3: P5 SNS STRATEGIST CHAT
    ========================================================================== */
 function formatBeijingHHMM(bjNow) {
@@ -2119,9 +2285,23 @@ function buildSnsContextSnapshot() {
   const currentSlot = scheduleData.slots[currentIdx] || scheduleData.slots[0];
   const remainingSlots = scheduleData.slots.slice(currentIdx).map((s) => ({ id: s.id, label: s.label }));
 
-  const target = scheduleData.countdown?.targetDate || "2026-12-19";
-  const diffDays = Math.ceil((new Date(`${target}T00:00:00+08:00`) - new Date(`${todayKey}T00:00:00+08:00`)) / 86400000);
-  const countdownText = diffDays > 0 ? `还剩 ${diffDays} 天` : diffDays === 0 ? "就是今天" : "已结束";
+  const activePalaces = getActivePalacesSorted();
+  const clearedPalaces = getPalaces().filter((p) => p.status === "cleared");
+  const primaryPalace = getPrimaryPalace(todayKey);
+  const diffDays = primaryPalace ? computeDaysDiff(todayKey, primaryPalace.targetDate) : 0;
+  const countdownText = primaryPalace
+    ? (diffDays > 0 ? `还剩 ${diffDays} 天` : diffDays === 0 ? "就是今天" : "已到期")
+    : "已全部攻克";
+
+  const palaceLines = [];
+  for (const p of activePalaces) {
+    const d = computeDaysDiff(todayKey, p.targetDate);
+    const tag = d > 0 ? `剩 ${d} 天` : d === 0 ? "今天" : "已到期";
+    palaceLines.push(`- [进行中] ${p.title}（${p.targetDate}，${tag}）`);
+  }
+  for (const p of clearedPalaces.slice(0, 5)) {
+    palaceLines.push(`- [已攻克 CLEAR] ${p.title}（${p.targetDate}）`);
+  }
 
   const dayTpl = getEffectiveDayTemplate(todayKey);
   const slotLines = [];
@@ -2150,15 +2330,32 @@ function buildSnsContextSnapshot() {
     }
   }
 
-  const activeQuests = getQuests()
+  const allQuests = getQuests();
+  const activeQuests = allQuests
     .filter((q) => q.status !== "archived")
     .map((q) => ({
       ...q,
       pct: computeQuestPct(q)
     }));
+  const archivedQuests = allQuests
+    .filter((q) => q.status === "archived")
+    .map((q) => ({
+      ...q,
+      pct: computeQuestPct(q)
+    }));
+
   const questLines = activeQuests.map((q) => {
     const subs = (q.subtasks || []).map((s) => `${s.label} ${s.current}/${s.target}${s.unit || ""}`).join("，");
-    return `- ${q.title} (id:${q.id}, ${q.pct}%): ${subs}`;
+    return `- ${q.title} (id:${q.id}, 总进度 ${q.pct}%): ${subs || "无细分项"}`;
+  });
+  const archivedQuestLines = archivedQuests.slice(0, 6).map((q) => `- ${q.title}（已归档，完成度 ${q.pct}%）`);
+
+  const weekAgoKey = shiftDateKey(todayKey, -6);
+  const recentLogs = (appState.logs || []).filter((l) => l.date >= weekAgoKey);
+  const recentLogLines = recentLogs.slice(0, 14).map((l) => {
+    const statLabel = STAT_META.find((s) => s.id === l.stat)?.label || "";
+    const locPrefix = l.locationName && l.locationName !== l.activityName ? `${l.locationName} · ` : "";
+    return `- ${l.date} ${locPrefix}${l.activityName}${statLabel ? `（${statLabel}+${l.points}）` : ""}`;
   });
 
   const locLines = getLocations()
@@ -2184,11 +2381,14 @@ function buildSnsContextSnapshot() {
     weatherLabel: currentWeather.label || "晴",
     weatherTemp: currentWeather.temp,
     rainBonus: currentWeather.kind === "rain",
-    countdownTitle: scheduleData.countdown?.title || "目标日",
+    countdownTitle: primaryPalace?.title || "下一目标",
     countdownText,
+    palacesSummary: palaceLines.join("\n"),
     todaySlotsSummary: slotLines.join("\n"),
     remindersSummary: reminderLines.join("\n"),
     questsSummary: questLines.join("\n"),
+    archivedQuestsSummary: archivedQuestLines.join("\n"),
+    recentLogsSummary: recentLogLines.join("\n"),
     locationsSummary: locLines.join("\n"),
     statsSummary: statLines,
     activeQuests
@@ -2197,15 +2397,18 @@ function buildSnsContextSnapshot() {
 
 function getNaviGreetingLines(snapshot) {
   const slotGreet = {
-    morning: "早。",
-    lunch: "到饭点了。",
+    morning: "早安。",
+    lunch: "午饭时间到了。",
     afternoon: "下午好。",
     evening: "晚上好。"
-  }[snapshot.currentSlotId] || "在的。";
+  }[snapshot.currentSlotId] || "嗨，我在。";
   const topQuest = snapshot.activeQuests?.[0];
+  const palaceHint = snapshot.countdownTitle && snapshot.countdownTitle !== "下一目标" && snapshot.countdownText !== "已到期"
+    ? `距离「${snapshot.countdownTitle}」${snapshot.countdownText}，`
+    : "";
   const secondLine = topQuest
-    ? `今天还有空档，要直接把「${topQuest.title}」和放松时间一起排掉吗？`
-    : "今天还有空档，说说想干嘛，我直接帮你分块。";
+    ? `${palaceHint}想一起把「${topQuest.title}」或复习拆成几个好上手的小步骤，还是先顺一下接下来的安排？`
+    : `${palaceHint}说说你现在最想推进的事，或者想轻松一下，我们一步步来排。`;
   return [slotGreet + secondLine];
 }
 
@@ -2704,6 +2907,7 @@ function openSnsConfigPanel(forceState) {
 function getProposalBadgeLabel(p) {
   if (p.type === "openMap") return p.locationName || "地图";
   if (p.type === "openQuest") return "委托";
+  if (p.type === "addQuestSubtask") return "+子项";
   return scheduleData?.slots?.find((s) => s.id === p.slotId)?.label || "今日";
 }
 
@@ -2753,6 +2957,39 @@ function acceptSnsProposal(msgId, proposalId) {
     }
     haptic("light");
     switchView("map");
+    return;
+  }
+
+  if (prop.type === "addQuestSubtask") {
+    if (prop.accepted) return;
+    const targetQuest = getQuests().find((item) => item.id === prop.questId && item.status !== "archived")
+      || getQuests().find((item) => item.status !== "archived");
+    if (!targetQuest) {
+      showToast("未找到进行中委托", "先去状态页新建一个委托");
+      return;
+    }
+    if (!Array.isArray(targetQuest.subtasks)) targetQuest.subtasks = [];
+    targetQuest.subtasks.push({
+      id: `sub-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 5)}`,
+      label: prop.title,
+      current: 0,
+      target: Math.max(1, Number(prop.target) || 1),
+      unit: prop.unit || "项"
+    });
+    saveState();
+    prop.accepted = true;
+    const replyTime = formatBeijingHHMM(getBeijingNow());
+    activeThread.messages.push({
+      id: `a-sub-${Date.now().toString(36)}`,
+      role: "assistant",
+      content: `好，已经把「**${prop.title}**」加进「${targetQuest.title}」的子进度条里了，完成一点就可以去点 +1。`,
+      proposals: [],
+      time: replyTime
+    });
+    persistActiveSnsThread();
+    haptic("medium");
+    renderStatus();
+    renderSns(true);
     return;
   }
 
@@ -3025,6 +3262,19 @@ async function sendSnsMessage(rawText) {
   renderSns(true);
 }
 
+function triggerNaviPhaseReview(focusTitle = "") {
+  isSnsConfigOpen = false;
+  const current = getActiveSnsThread();
+  if ((current.messages || []).length > 0) {
+    startNewSnsThread();
+  }
+  switchView("sns");
+  const promptText = focusTitle
+    ? `刚攻克完「${focusTitle}」，帮我结合近 7 天的行动足迹、五维变化、进行中的长期委托和接下来的考试倒计时，做一次轻松有鼓励感的阶段复盘，并只给我 1~2 个低认知负荷的下一步建议。`
+    : "帮我结合近 7 天的行动足迹、五维变化、进行中的长期委托和接下来的考试倒计时，做一次本周阶段复盘，总结我做到了哪些推进，再只给 1~2 个低认知负荷的下一步建议。";
+  sendSnsMessage(promptText);
+}
+
 /* ==========================================================================
    NAVIGATION, CLOCK SYNC & EVENTS
    ========================================================================== */
@@ -3037,6 +3287,7 @@ function switchView(viewName) {
     el.classList.toggle("is-active", el.id === `view-${viewName}`);
   });
   const navTarget = viewName === "quest" ? "status"
+    : viewName === "palace" ? "today"
     : viewName === "settings" ? settingsReturnView
     : viewName;
   document.querySelectorAll(".nav-item").forEach((btn) => {
@@ -3048,6 +3299,7 @@ function switchView(viewName) {
 function renderAll() {
   if (!scheduleData || !locationsData || !questsData) return;
   renderToday();
+  if (currentView === "palace") renderPalaceView();
   if (currentView === "map") renderMap();
   if (currentView === "sns") renderSns(true);
   if (currentView === "status") renderStatus();
@@ -3305,7 +3557,45 @@ function bindEvents() {
     openSettingsView("sns", "api-list");
   });
 
+  document.getElementById("btn-sns-review").addEventListener("click", () => {
+    haptic("selection");
+    triggerNaviPhaseReview();
+  });
+
   document.getElementById("btn-sns-new-thread").addEventListener("click", startNewSnsThread);
+
+  // Palace / Exam countdown queue events
+  document.getElementById("btn-open-palace").addEventListener("click", () => {
+    haptic("selection");
+    openPalaceView();
+  });
+
+  document.getElementById("btn-palace-back").addEventListener("click", () => {
+    haptic("selection");
+    switchView("today");
+  });
+
+  document.getElementById("palace-add-form").addEventListener("submit", (ev) => {
+    ev.preventDefault();
+    const titleInput = document.getElementById("input-palace-title");
+    const dateInput = document.getElementById("input-palace-date");
+    const title = String(titleInput.value || "").trim();
+    const targetDate = String(dateInput.value || "").trim();
+    if (!title || !/^\d{4}-\d{2}-\d{2}$/.test(targetDate)) return;
+    getPalaces().push({
+      id: `palace-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 5)}`,
+      title,
+      targetDate,
+      status: "active",
+      clearedAt: null
+    });
+    saveState();
+    titleInput.value = "";
+    haptic("medium");
+    showToast("已加入倒计时", `${title} · ${targetDate}`);
+    renderToday();
+    renderPalaceView();
+  });
 
   document.getElementById("btn-sns-add-profile").addEventListener("click", () => {
     snsEditingProfileId = null;

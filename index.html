@@ -27,11 +27,13 @@
         </div>
 
         <div class="countdown-anchor" id="countdown-block">
-          <div class="countdown-num-row">
-            <span id="countdown-days" class="countdown-num">6</span>
-            <span class="countdown-unit">天</span>
-          </div>
-          <div id="countdown-title" class="countdown-label">英语六级</div>
+          <button type="button" id="btn-open-palace" class="countdown-trigger" aria-label="管理宫殿倒计时与考试">
+            <div class="countdown-num-row">
+              <span id="countdown-days" class="countdown-num">6</span>
+              <span class="countdown-unit">天</span>
+            </div>
+            <div id="countdown-title" class="countdown-label">英语六级</div>
+          </button>
           <div class="date-nav">
             <button type="button" id="btn-prev-day" class="text-btn" aria-label="前一天">‹</button>
             <button type="button" id="btn-reset-day" class="text-btn text-btn-today">今</button>
@@ -154,6 +156,7 @@
         <div class="sns-ctx-row">
           <span id="sns-ctx-meter" class="sns-ctx-meter">携带 0/10 条 · 自动防超限</span>
           <div class="sns-drawer-actions">
+            <button type="button" id="btn-sns-review" class="plain-link">阶段复盘</button>
             <button type="button" id="btn-sns-new-thread" class="sns-inline-accent">+ 新对话</button>
             <button type="button" id="btn-sns-open-settings" class="plain-link">接口设置 ›</button>
           </div>
@@ -259,7 +262,7 @@
             </span>
           </button>
         </nav>
-        <div class="sys-version-foot">P5 Phone · v1.0.1</div>
+        <div class="sys-version-foot">P5 Phone · v1.1.0</div>
       </div>
 
       <!-- LEVEL 2A: NAVI API PROFILES LIST -->
@@ -343,6 +346,40 @@
             <input type="file" id="input-import-json" accept="application/json" hidden />
           </label>
         </nav>
+      </div>
+    </section>
+
+    <!-- SUB-VIEW: PALACE / EXAM COUNTDOWN QUEUE (FRAMELESS) -->
+    <section id="view-palace" class="view view-palace" aria-label="宫殿倒计时与考试">
+      <header class="quest-sub-bar">
+        <button type="button" id="btn-palace-back" class="plain-link">‹ 返回</button>
+        <span class="settings-top-tag">DEADLINE</span>
+      </header>
+
+      <div class="palace-hero">
+        <h1 class="giant-title">目标与考试</h1>
+        <p class="palace-sub">主页右上角会自动挂上最近的一场，考完点 CLEAR 归档顺延下一场。</p>
+      </div>
+
+      <form id="palace-add-form" class="palace-add-form">
+        <div class="palace-add-row">
+          <input id="input-palace-title" class="line-input palace-title-input" type="text" placeholder="名称（如 期末周）" required />
+          <input id="input-palace-date" class="line-input palace-date-input" type="date" required />
+        </div>
+        <button type="submit" class="slash-cta palace-submit-btn">+ 加入倒计时队列</button>
+      </form>
+
+      <div class="palace-section">
+        <div class="section-heading">进行中</div>
+        <ul id="palace-active-list" class="palace-list"></ul>
+      </div>
+
+      <div id="palace-cleared-section" class="palace-section is-hidden">
+        <div class="section-head-row">
+          <div class="section-heading">已攻克</div>
+          <span id="palace-cleared-count" class="palace-cleared-count">0</span>
+        </div>
+        <ul id="palace-cleared-list" class="palace-list"></ul>
       </div>
     </section>
 

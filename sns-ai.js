@@ -358,10 +358,11 @@ function extractBalancedJson(text) {
 export function normalizeProposals(rawList) {
   if (!Array.isArray(rawList)) return [];
   const out = [];
-  for (let i = 0; i < rawList.length && out.length < 3; i++) {
+  for (let i = 0; i < rawList.length && out.length < 4; i++) {
     const item = rawList[i];
     if (!item || typeof item !== "object") continue;
-    const type = ["addSlotTask", "openMap", "openQuest"].includes(item.type) ? item.type : "addSlotTask";
+    const allowed = ["addSlotTask", "addQuestSubtask", "openMap", "openQuest"];
+    const type = allowed.includes(item.type) ? item.type : "addSlotTask";
     const title = String(item.title || item.label || "").trim();
     if (!title) continue;
 
@@ -379,6 +380,8 @@ export function normalizeProposals(rawList) {
       stat,
       points,
       questId: String(item.questId || "").trim(),
+      target: type === "addQuestSubtask" ? Math.max(1, Math.round(Number(item.target) || 1)) : 0,
+      unit: type === "addQuestSubtask" ? String(item.unit || "项").trim().slice(0, 4) : "",
       accepted: Boolean(item.accepted)
     });
   }
@@ -514,7 +517,7 @@ async function callWebAI({ profileId, systemPrompt, messages, maxTokens }) {
           parts: [{ text: String(m.content || "") }]
         })),
         generationConfig: {
-          temperature: 0.4,
+          temperature: 0.6,
           ...(maxTokens ? { maxOutputTokens: maxTokens } : { responseMimeType: "application/json" })
         }
       };
@@ -556,7 +559,7 @@ async function callWebAI({ profileId, systemPrompt, messages, maxTokens }) {
     const body = {
       model: cfg.model,
       messages: apiMessages,
-      temperature: 0.4,
+      temperature: 0.6,
       ...(maxTokens ? { max_tokens: maxTokens } : {})
     };
 
@@ -593,35 +596,29 @@ async function callWebAI({ profileId, systemPrompt, messages, maxTokens }) {
 export function buildNaviSystemPrompt(snapshot) {
   const slotNames = (snapshot.remainingSlots || []).map((s) => `${s.id}(${s.label})`).join("、") || "evening(晚上)";
   const lines = [
-    "你是手机聊天里的「Navi」，用户在日常和学习上的冷静搭子。",
-    "说话方式（极其重要）：",
-    "1. 像真人在手机发消息一样自然、干脆、冷静有条理，直接给最优时间块结论。",
-    "2. 默认简明精炼（2~4 句内讲清楚）；只有需要拆解多步安排时才用简洁 Markdown（如 **加粗** 和 `- ` 列表），不要说教、不要卖萌、不要怪盗中二词、不要提「系统/接口/红利/模式」。",
-    "3. 学习（期末/专业课/CS61C）和打游戏、外出吃饭完全可以并存：先划出一块硬核学习拿交付，再给一块安心放松时间，帮对方消除纠结。",
-    "4. 严格输出单个合法 JSON（不要 Markdown 代码块包裹整个 JSON）：",
+    "你是「Navi」，用户在日常规划与学习上的搭档。始终使用简体中文，禁止使用任何 emoji。",
+    "沟通风格：",
+    "1. 语气温暖、真诚、鼓励式，像靠谱朋友兼 Notion AI 助手；正常自然篇幅交流，不必刻意压短，不要冷漠或说教。",
+    "2. 动机驱动 + 小步拆解 + 控制认知负荷：面对复习或大任务（如期末周、CS61C），帮用户拆成颗粒度细、做完马上有正反馈的小步骤；每轮聚焦 1~2 个立刻能动手的下一步，不一口气甩出压垮人的大清单。",
+    "3. 信息清晰、直接讲透：给出建议、拆解或概念讲解时，先用通俗的话讲明「为什么先做这一步、具体怎么做」，再自然收尾问一句确认或想法。学习和打游戏、出门放松完全可以并存。",
+    "4. 严格输出单个合法 JSON（不要用 Markdown 代码块包裹整个 JSON）：",
     '{',
-    '  "reply": "自然连贯的回复（支持简洁 Markdown 加粗和短列表，不必强行拆碎）",',
+    '  "reply": "自然流畅的回复（支持标准 Markdown：加粗、小标题、列表、行内代码）",',
     '  "proposals": [',
-    '    {',
-    '      "id": "p1",',
-    '      "type": "addSlotTask",',
-    '      "slotId": "morning | lunch | afternoon | evening",',
-    '      "title": "极简动作名（12字以内）",',
-    '      "locationId": "可选，已解锁地点 id",',
-    '      "locationName": "可选，地点名",',
-    '      "stat": "study | engineering | fitness | explore | life",',
-    '      "points": 2',
-    '    }',
+    '    { "id": "p1", "type": "addSlotTask", "slotId": "morning|lunch|afternoon|evening", "title": "具体小步骤(16字内)", "locationId": "可选", "locationName": "可选", "stat": "study|engineering|fitness|explore|life", "points": 2 }',
     '  ]',
     '}',
-    "提案最多给 3 条最关键的；也可使用 openMap（locationId/locationName/title）或 openQuest（questId/title）。纯闲聊时 proposals 可为空数组 []。",
+    "proposals 最多 4 条；也支持 addQuestSubtask（questId/title/target/unit，往长期委托里追加细分子进度条）、openMap（locationId/locationName/title）、openQuest（questId/title）。纯聊天或复盘可为 []。",
     "",
     "=== 此刻真实状态（北京时间） ===",
     `时间：${snapshot.dateKey} ${snapshot.weekday} ${snapshot.timeHHMM}（当前：${snapshot.currentSlotLabel}；剩余可排：${slotNames}）`,
     `长沙天气：${snapshot.weatherLabel}${snapshot.weatherTemp !== null ? ` ${snapshot.weatherTemp}°C` : ""}`,
+    `目标与考试倒计时：\n${snapshot.palacesSummary || "暂无"}`,
     `今日课表与安排：\n${snapshot.todaySlotsSummary || "暂无"}`,
     `苹果提醒事项：\n${snapshot.remindersSummary || "无"}`,
-    `进行中委托：\n${snapshot.questsSummary || "无"}`,
+    `进行中长期委托（含细分子项）：\n${snapshot.questsSummary || "无"}`,
+    `已归档委托：\n${snapshot.archivedQuestsSummary || "无"}`,
+    `近7天行动足迹：\n${snapshot.recentLogsSummary || "暂无记录"}`,
     `已解锁地点与选项：\n${snapshot.locationsSummary || "无"}`,
     `近14天五维：${snapshot.statsSummary || "无"}`
   ];
@@ -633,7 +630,21 @@ export function buildLocalDemoResponse(userText, snapshot) {
   const primarySlot = remaining[0] || { id: "evening", label: "晚上" };
   const laterSlot = remaining[1] || remaining[0] || { id: "evening", label: "晚上" };
   const topQuest = snapshot.activeQuests?.[0];
+  const isReview = /复盘|总结|结算/.test(userText || "");
   const wantsGame = /游戏|玩|放松|打|摸鱼|吃/.test(userText || "");
+
+  if (isReview) {
+    const logHint = snapshot.recentLogsSummary && snapshot.recentLogsSummary !== "暂无记录"
+      ? "你这几天已经攒下实打实的推进记录了。"
+      : "这周刚起步，先别给自己太高压力。";
+    const nextHint = topQuest
+      ? `下阶段可以先从「**${topQuest.title}**」挑 1 个 30 分钟就能验收的小步骤开局，拿到正反馈再决定要不要加码。`
+      : "接下来挑一门最临近的考试，先拆出 2 个最小复习动作就行。";
+    return {
+      reply: `### 阶段小结\n\n${logHint}\n\n- **当前五维**：${snapshot.statsSummary || "成长记录中"}\n- **下一步建议**：${nextHint}\n\n（当前为离线预览；在设置里配置好接口后，我会结合你完整的 7 天足迹和委托进度做深度复盘。）`,
+      proposals: []
+    };
+  }
 
   const proposals = [];
   if (topQuest) {
@@ -654,7 +665,7 @@ export function buildLocalDemoResponse(userText, snapshot) {
       id: `demo-1-${Date.now().toString(36)}`,
       type: "addSlotTask",
       slotId: primarySlot.id,
-      title: "专业课 60 分钟限时推进",
+      title: "专业课 40 分钟微步骤推进",
       locationId: "academic-ab",
       locationName: "教学区 A/B 座",
       stat: "study",
@@ -667,7 +678,7 @@ export function buildLocalDemoResponse(userText, snapshot) {
     id: `demo-2-${Date.now().toString(36)}`,
     type: "addSlotTask",
     slotId: laterSlot.id,
-    title: wantsGame ? "开黑 90 分钟" : "回寝室打两把放松",
+    title: wantsGame ? "放心开黑 90 分钟" : "回寝室彻底放松一会",
     locationId: "dorm",
     locationName: "宿舍",
     stat: "life",
@@ -675,8 +686,10 @@ export function buildLocalDemoResponse(userText, snapshot) {
     accepted: false
   });
 
-  const rainLine = snapshot.rainBonus ? "外面在下雨，正好先在室内啃一块硬任务。" : `${primarySlot.label}头脑清醒，先把主线推掉一块。`;
-  const reply = `${rainLine}\n${laterSlot.label}留出来放心玩，下面点哪个我直接帮你排进去。`;
+  const lead = snapshot.rainBonus
+    ? `外面在下雨，正好先在室内用一个小步骤打开状态。`
+    : `${primarySlot.label}精力还不错，我们把最想推的事拆小一点，先拿一个稳稳的正反馈。`;
+  const reply = `${lead}\n\n- **第一步**：${primarySlot.label}先完成一小块核心交付，控制住认知负荷，不用一口气全干完。\n- **第二步**：${laterSlot.label}光明正大留出来放松，拿完今日份就不内耗。\n\n下面点一下就能直接排进今日时段，你觉得这个节奏顺手吗？`;
 
   return { reply, proposals };
 }
