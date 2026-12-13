@@ -146,7 +146,11 @@
             <span class="status-total-label">五维总等级 · 近 14 天雷达</span>
           </div>
         </div>
-        <button type="button" id="btn-open-settings" class="status-settings-link">设置 ›</button>
+        <button type="button" id="btn-open-settings" class="status-gear-btn" aria-label="设置">
+          <svg viewBox="0 0 256 256" aria-hidden="true">
+            <path fill="currentColor" d="M216,130.16q.06-2.16,0-4.32l14.92-18.64a8,8,0,0,0,1.48-7.06,107.6,107.6,0,0,0-10.88-26.25,8,8,0,0,0-6-3.93l-23.72-2.64q-1.48-1.56-3-3L186,40.54a8,8,0,0,0-3.94-6,107.29,107.29,0,0,0-26.25-10.86,8,8,0,0,0-7.06,1.48L130.16,40Q128,40,125.84,40L107.2,25.11a8,8,0,0,0-7.06-1.48A107.6,107.6,0,0,0,73.89,34.51a8,8,0,0,0-3.93,6L67.32,64.27q-1.56,1.49-3,3L40.54,70a8,8,0,0,0-6,3.94,107.71,107.71,0,0,0-10.87,26.25,8,8,0,0,0,1.49,7.06L40,125.84q-.06,2.16,0,4.32L25.11,148.8a8,8,0,0,0-1.48,7.06,107.6,107.6,0,0,0,10.88,26.25,8,8,0,0,0,6,3.93l23.72,2.64q1.49,1.56,3,3L70,215.46a8,8,0,0,0,3.94,6,107.71,107.71,0,0,0,26.25,10.87,8,8,0,0,0,7.06-1.49L125.84,216q2.16.06,4.32,0l18.64,14.92a8,8,0,0,0,7.06,1.48,107.21,107.21,0,0,0,26.25-10.88,8,8,0,0,0,3.93-6l2.64-23.72q1.56-1.48,3-3L215.46,186a8,8,0,0,0,6-3.94,107.71,107.71,0,0,0,10.87-26.25,8,8,0,0,0-1.49-7.06ZM128,168a40,40,0,1,1,40-40A40,40,0,0,1,128,168Z"/>
+          </svg>
+        </button>
       </header>
 
       <div class="radar-wrap">
@@ -172,87 +176,133 @@
       </div>
     </section>
 
-    <!-- SUB-VIEW: UNIFIED SETTINGS (FRAMELESS FULL-HEIGHT) -->
+    <!-- SUB-VIEW: P5 SYSTEM SETTINGS (TIERED MENU — ZERO FORM OVERLOAD) -->
     <section id="view-settings" class="view view-settings" aria-label="设置">
       <header class="quest-sub-bar">
         <button type="button" id="btn-settings-back" class="plain-link">‹ 返回</button>
-        <span class="settings-top-tag">设置</span>
+        <span id="settings-page-title" class="settings-top-tag">SYSTEM</span>
       </header>
 
-      <!-- Section 1: Navi API Profiles & Dynamic Model Discovery -->
-      <div class="settings-section">
-        <div class="section-head-row">
-          <div class="section-heading">Navi 接口与模型</div>
-          <label class="plain-link settings-sub-link">
-            换头像
+      <!-- LEVEL 1: P5 SYSTEM MAIN MENU -->
+      <div id="settings-home" class="settings-pane">
+        <h1 class="giant-title">设置</h1>
+        <nav class="sys-menu-list" aria-label="设置菜单">
+          <button type="button" id="sys-go-api" class="sys-menu-item">
+            <span class="sys-menu-title">Navi 接口</span>
+            <span class="sys-menu-right">
+              <span id="sys-api-summary" class="sys-menu-sub">未配置</span>
+              <span class="sys-menu-arrow">›</span>
+            </span>
+          </button>
+
+          <label class="sys-menu-item">
+            <span class="sys-menu-title">Navi 头像</span>
+            <span class="sys-menu-right">
+              <span class="sys-menu-sub">从相册更换</span>
+              <span class="sys-menu-arrow">›</span>
+            </span>
             <input type="file" id="input-navi-avatar" accept="image/*" hidden />
           </label>
+
+          <button type="button" id="sys-go-ios" class="sys-menu-item is-hidden">
+            <span class="sys-menu-title">系统联动</span>
+            <span class="sys-menu-right">
+              <span id="sys-ios-summary" class="sys-menu-sub">日历 / 提醒 / 通知</span>
+              <span class="sys-menu-arrow">›</span>
+            </span>
+          </button>
+
+          <button type="button" id="sys-go-backup" class="sys-menu-item">
+            <span class="sys-menu-title">数据备份</span>
+            <span class="sys-menu-right">
+              <span class="sys-menu-sub">导出 / 导入</span>
+              <span class="sys-menu-arrow">›</span>
+            </span>
+          </button>
+        </nav>
+      </div>
+
+      <!-- LEVEL 2A: NAVI API PROFILES LIST -->
+      <div id="settings-api-list" class="settings-pane is-hidden">
+        <div class="section-head-row">
+          <h1 class="settings-sub-title">Navi 接口</h1>
+          <button type="button" id="btn-sns-add-profile" class="section-action-link section-action-accent">+ 新增</button>
         </div>
+        <ul id="sns-profiles-list" class="sys-profiles-ul"></ul>
+      </div>
 
-        <form id="sns-panel-api" class="sns-panel-body">
-          <div class="sns-profiles-bar">
-            <div id="sns-profiles-list" class="sns-profiles-list" role="tablist" aria-label="接口配置列表"></div>
-            <button type="button" id="btn-sns-add-profile" class="sns-inline-accent">+ 新增</button>
-          </div>
-
+      <!-- LEVEL 3: SINGLE PROFILE EDITOR -->
+      <form id="sns-panel-api" class="settings-pane is-hidden">
+        <div class="section-head-row">
+          <h1 id="settings-edit-heading" class="settings-sub-title">编辑接口</h1>
           <div class="sns-provider-tabs" role="tablist" aria-label="接口协议">
-            <button type="button" class="sns-provider-tab is-active" data-provider="openai">OpenAI 兼容</button>
+            <button type="button" class="sns-provider-tab is-active" data-provider="openai">OpenAI</button>
             <button type="button" class="sns-provider-tab" data-provider="gemini">Gemini</button>
           </div>
+        </div>
 
-          <div class="sns-config-fields">
-            <div class="field-group">
-              <label class="field-label" for="sns-cfg-name">名称</label>
-              <input id="sns-cfg-name" class="line-input" type="text" placeholder="例如：de-sub / Gemini（留空按域名）" />
+        <div class="sns-config-fields">
+          <div class="field-group">
+            <label class="field-label" for="sns-cfg-name">名称</label>
+            <input id="sns-cfg-name" class="line-input" type="text" placeholder="留空自动取域名" />
+          </div>
+          <div class="field-group">
+            <label class="field-label" for="sns-cfg-url">地址</label>
+            <input id="sns-cfg-url" class="line-input" type="url" inputmode="url" autocapitalize="off" autocorrect="off" spellcheck="false" placeholder="https://api.openai.com/v1" />
+          </div>
+          <div class="field-group">
+            <label class="field-label" for="sns-cfg-key">
+              Key <span id="sns-cfg-key-hint" class="sns-key-hint"></span>
+            </label>
+            <input id="sns-cfg-key" class="line-input" type="password" autocapitalize="off" autocorrect="off" spellcheck="false" placeholder="粘贴 Key（留空保留已存）" />
+          </div>
+          <div class="field-group">
+            <div class="sns-model-head">
+              <label class="field-label" for="sns-cfg-model">模型</label>
+              <button type="button" id="btn-sns-fetch-models" class="sns-inline-accent">检测可用模型</button>
             </div>
-            <div class="field-group">
-              <label class="field-label" for="sns-cfg-url">地址</label>
-              <input id="sns-cfg-url" class="line-input" type="url" inputmode="url" autocapitalize="off" autocorrect="off" spellcheck="false" placeholder="https://api.openai.com/v1" />
-            </div>
-            <div class="field-group">
-              <label class="field-label" for="sns-cfg-key">
-                Key <span id="sns-cfg-key-hint" class="sns-key-hint"></span>
-              </label>
-              <input id="sns-cfg-key" class="line-input" type="password" autocapitalize="off" autocorrect="off" spellcheck="false" placeholder="粘贴 API Key（留空保留已存）" />
-            </div>
-            <div class="field-group">
-              <div class="sns-model-head">
-                <label class="field-label" for="sns-cfg-model">模型</label>
-                <button type="button" id="btn-sns-fetch-models" class="sns-inline-accent">检测可用模型</button>
-              </div>
-              <input id="sns-cfg-model" class="line-input" type="text" autocapitalize="off" autocorrect="off" spellcheck="false" placeholder="点右上检测模型，或直接输入模型名" />
-              <input id="sns-model-filter" class="line-input sns-model-filter is-hidden" type="text" autocapitalize="off" autocorrect="off" spellcheck="false" placeholder="筛选已检测模型…" />
+            <input id="sns-cfg-model" class="line-input" type="text" autocapitalize="off" autocorrect="off" spellcheck="false" placeholder="点右上检测或直接输入" />
+            <div id="sns-models-picker" class="sns-models-picker is-hidden">
+              <input id="sns-model-filter" class="line-input sns-model-filter is-hidden" type="text" autocapitalize="off" autocorrect="off" spellcheck="false" placeholder="筛选模型…" />
               <div id="sns-model-presets" class="sns-model-presets" aria-label="检测到的可用模型"></div>
             </div>
           </div>
+        </div>
 
-          <div id="sns-cfg-note" class="sns-cfg-note"></div>
+        <div id="sns-cfg-note" class="sns-cfg-note"></div>
 
-          <div class="sns-config-actions">
-            <button type="submit" class="sns-cfg-save">保存</button>
+        <div class="edit-footer-stack">
+          <button type="submit" class="slash-cta">保存</button>
+          <div class="edit-secondary-row">
             <button type="button" id="btn-sns-test" class="plain-link">测试连接</button>
-            <button type="button" id="btn-sns-clear-key" class="plain-link">清 Key</button>
-            <button type="button" id="btn-sns-delete-profile" class="plain-link plain-link-muted">删此接口</button>
+            <div class="sys-danger-links">
+              <button type="button" id="btn-sns-clear-key" class="plain-link plain-link-muted">清 Key</button>
+              <button type="button" id="btn-sns-delete-profile" class="plain-link plain-link-danger">删除</button>
+            </div>
           </div>
-        </form>
-      </div>
+        </div>
+      </form>
 
-      <!-- Section 2: Native iOS Integrations (Calendar, Reminders, Notifications) -->
-      <div id="settings-ios-section" class="settings-section is-hidden">
-        <div class="section-heading">系统联动</div>
+      <!-- LEVEL 2B: iOS SYSTEM INTEGRATIONS -->
+      <div id="settings-ios-pane" class="settings-pane is-hidden">
+        <h1 class="settings-sub-title">系统联动</h1>
         <div id="settings-ios-list" class="settings-list"></div>
       </div>
 
-      <!-- Section 3: Data Backup -->
-      <div class="settings-section">
-        <div class="section-heading">数据备份</div>
-        <div class="settings-backup-row">
-          <button type="button" id="btn-export-json" class="plain-link">导出备份</button>
-          <label class="plain-link">
-            导入备份
+      <!-- LEVEL 2C: DATA BACKUP -->
+      <div id="settings-backup-pane" class="settings-pane is-hidden">
+        <h1 class="settings-sub-title">数据备份</h1>
+        <nav class="sys-menu-list">
+          <button type="button" id="btn-export-json" class="sys-menu-item">
+            <span class="sys-menu-title">导出本地备份</span>
+            <span class="sys-menu-arrow">›</span>
+          </button>
+          <label class="sys-menu-item">
+            <span class="sys-menu-title">导入本地备份</span>
+            <span class="sys-menu-arrow">›</span>
             <input type="file" id="input-import-json" accept="application/json" hidden />
           </label>
-        </div>
+        </nav>
       </div>
     </section>
 

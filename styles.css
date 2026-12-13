@@ -1019,16 +1019,25 @@ a {
   gap: 16px;
 }
 
-.status-settings-link {
-  font-size: 14px;
-  font-weight: 900;
+.status-gear-btn {
+  width: 44px;
+  height: 44px;
+  margin: -6px -10px 0 0;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
   color: var(--fg-dim);
-  padding: 6px 2px;
   flex-shrink: 0;
 }
 
-.status-settings-link:active {
-  color: var(--fg);
+.status-gear-btn svg {
+  width: 24px;
+  height: 24px;
+  display: block;
+}
+
+.status-gear-btn:active {
+  color: var(--red);
 }
 
 .giant-title {
@@ -1816,34 +1825,175 @@ a {
 }
 
 /* ==========================================================================
-   SUB-VIEW: UNIFIED FRAMELESS SETTINGS
+   SUB-VIEW: P5 SYSTEM TIERED SETTINGS
    ========================================================================== */
 .view-settings {
   padding: calc(env(safe-area-inset-top, 16px) + 18px) 24px 36px;
-  gap: 28px;
+  gap: 24px;
 }
 
 .settings-top-tag {
-  font-size: 15px;
-  font-weight: 900;
-  color: var(--fg-dim);
-  letter-spacing: 0.08em;
+  font-family: var(--font-display);
+  font-size: 16px;
+  color: var(--fg-muted);
+  letter-spacing: 0.14em;
 }
 
-.settings-section {
+.settings-pane {
   display: flex;
   flex-direction: column;
-  gap: 14px;
+  gap: 24px;
+  flex: 1;
 }
 
-.settings-sub-link {
+.settings-sub-title {
+  font-size: 32px;
+  font-weight: 900;
+  line-height: 1.05;
+  color: var(--fg);
+}
+
+.sys-menu-list {
+  display: flex;
+  flex-direction: column;
+}
+
+.sys-menu-item {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 14px;
+  padding: 20px 0;
+  border-bottom: 1px solid #1E1E27;
+  text-align: left;
+  cursor: pointer;
+}
+
+.sys-menu-item:last-child {
+  border-bottom: none;
+}
+
+.sys-menu-title {
+  font-size: 22px;
+  font-weight: 900;
+  color: var(--fg);
+  letter-spacing: 0.02em;
+}
+
+.sys-menu-item:active .sys-menu-title {
+  color: var(--red);
+}
+
+.sys-menu-right {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+
+.sys-menu-sub {
+  font-size: 13px;
+  font-weight: 700;
   color: var(--fg-dim);
+  max-width: 170px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.sys-menu-arrow {
+  font-size: 20px;
+  font-weight: 900;
+  color: var(--fg-muted);
+}
+
+.sys-profiles-ul {
+  list-style: none;
+  display: flex;
+  flex-direction: column;
+}
+
+.sys-profile-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 16px 0 16px 14px;
+  border-left: 3px solid transparent;
+  border-bottom: 1px solid #1E1E27;
+}
+
+.sys-profile-row.is-active {
+  border-left-color: var(--red);
+}
+
+.sys-profile-row:last-child {
+  border-bottom: none;
+}
+
+.sys-profile-main {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  text-align: left;
+}
+
+.sys-profile-name {
+  font-size: 18px;
+  font-weight: 900;
+  color: var(--fg);
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.sys-profile-active-tag {
+  font-size: 11px;
+  font-weight: 900;
+  color: var(--red);
+}
+
+.sys-profile-sub {
+  font-size: 12px;
+  font-weight: 700;
+  color: var(--fg-dim);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.sys-profile-edit {
+  font-size: 14px;
+  font-weight: 900;
+  color: var(--fg-dim);
+  padding: 6px 2px;
+  flex-shrink: 0;
+}
+
+.sys-profile-edit:active {
+  color: var(--fg);
+}
+
+.sns-models-picker {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding-top: 6px;
+}
+
+.sys-danger-links {
+  display: inline-flex;
+  align-items: center;
+  gap: 18px;
 }
 
 .settings-list {
   display: flex;
   flex-direction: column;
-  gap: 14px;
+  gap: 18px;
 }
 
 .settings-row {
@@ -1851,17 +2001,17 @@ a {
   align-items: center;
   justify-content: space-between;
   gap: 14px;
-  padding: 2px 0;
+  padding: 6px 0;
 }
 
 .settings-row-info {
   display: flex;
   flex-direction: column;
-  gap: 2px;
+  gap: 3px;
 }
 
 .settings-row-title {
-  font-size: 15px;
+  font-size: 17px;
   font-weight: 900;
   color: var(--fg);
 }
@@ -1872,7 +2022,7 @@ a {
 }
 
 .settings-row-action {
-  font-size: 13px;
+  font-size: 14px;
   font-weight: 900;
   color: var(--red);
   flex-shrink: 0;
@@ -1880,12 +2030,6 @@ a {
 
 .settings-row-action.is-muted {
   color: var(--fg-dim);
-}
-
-.settings-backup-row {
-  display: flex;
-  align-items: center;
-  gap: 26px;
 }
 
 .sns-panel-body {

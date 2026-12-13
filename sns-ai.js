@@ -15,10 +15,10 @@ const LEGACY_SNS_HISTORY_KEY = "p5-phone-sns-history-v2";
 const WEB_AI_PROFILES_KEY = "p5-phone-ai-profiles-web-v2";
 const LEGACY_WEB_AI_CONFIG_KEY = "p5-phone-ai-web-v1";
 
-export const MAX_CONTEXT_MESSAGES = 10;
-export const MAX_CONTEXT_CHARS = 4000;
-const MAX_THREADS = 12;
-const MAX_MESSAGES_PER_THREAD = 60;
+export const MAX_CONTEXT_MESSAGES = 30;
+export const MAX_CONTEXT_CHARS = 24000;
+const MAX_THREADS = 16;
+const MAX_MESSAGES_PER_THREAD = 100;
 
 export const DEFAULT_PROVIDER_URLS = {
   openai: "https://api.openai.com/v1",
