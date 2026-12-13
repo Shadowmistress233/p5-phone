@@ -110,44 +110,74 @@
         </button>
       </header>
 
-      <!-- Frameless Inline Connection & Model Settings (toggled by tapping Navi) -->
-      <form id="sns-config-panel" class="sns-config-panel is-hidden">
-        <div class="sns-provider-tabs" role="tablist" aria-label="接口协议">
-          <button type="button" class="sns-provider-tab is-active" data-provider="openai">OpenAI 兼容</button>
-          <button type="button" class="sns-provider-tab" data-provider="gemini">Gemini</button>
-        </div>
-
-        <div class="sns-config-fields">
-          <div class="field-group">
-            <label class="field-label" for="sns-cfg-url">地址</label>
-            <input id="sns-cfg-url" class="line-input" type="url" inputmode="url" autocapitalize="off" autocorrect="off" spellcheck="false" placeholder="https://api.openai.com/v1" />
-          </div>
-          <div class="field-group">
-            <label class="field-label" for="sns-cfg-model">模型</label>
-            <input id="sns-cfg-model" class="line-input" type="text" autocapitalize="off" autocorrect="off" spellcheck="false" placeholder="claude-sonnet-5-5" />
-            <div id="sns-model-presets" class="sns-model-presets" aria-label="常用模型快选"></div>
-          </div>
-          <div class="field-group">
-            <label class="field-label" for="sns-cfg-key">
-              Key <span id="sns-cfg-key-hint" class="sns-key-hint"></span>
-            </label>
-            <input id="sns-cfg-key" class="line-input" type="password" autocapitalize="off" autocorrect="off" spellcheck="false" placeholder="粘贴 API Key（留空保留已存）" />
-          </div>
-        </div>
-
-        <div id="sns-cfg-note" class="sns-cfg-note"></div>
-
-        <div class="sns-config-actions">
-          <button type="submit" class="sns-cfg-save">保存</button>
-          <button type="button" id="btn-sns-test" class="plain-link">测试连接</button>
-          <label class="plain-link">
+      <!-- Frameless Inline Drawer: Threads (context guard) & Multi-Profile API Config -->
+      <div id="sns-config-panel" class="sns-config-panel is-hidden">
+        <div class="sns-drawer-tabs" role="tablist" aria-label="Navi 管理">
+          <button type="button" class="sns-drawer-tab is-active" data-drawer-tab="threads">对话</button>
+          <button type="button" class="sns-drawer-tab" data-drawer-tab="api">接口</button>
+          <label class="plain-link sns-avatar-upload-link">
             换头像
             <input type="file" id="input-navi-avatar" accept="image/*" hidden />
           </label>
-          <button type="button" id="btn-sns-clear" class="plain-link">清对话</button>
-          <button type="button" id="btn-sns-clear-key" class="plain-link plain-link-muted">清 Key</button>
         </div>
-      </form>
+
+        <!-- TAB 1: Conversation Threads & Context Window Guard -->
+        <div id="sns-panel-threads" class="sns-panel-body">
+          <div class="sns-ctx-row">
+            <span id="sns-ctx-meter" class="sns-ctx-meter">携带 0/10 条 · 自动滑动防超限</span>
+            <button type="button" id="btn-sns-new-thread" class="sns-inline-accent">+ 新对话</button>
+          </div>
+          <ul id="sns-threads-list" class="sns-threads-list"></ul>
+        </div>
+
+        <!-- TAB 2: Multi-Profile API Keys & Dynamic Model Discovery -->
+        <form id="sns-panel-api" class="sns-panel-body is-hidden">
+          <div class="sns-profiles-bar">
+            <div id="sns-profiles-list" class="sns-profiles-list" role="tablist" aria-label="接口配置列表"></div>
+            <button type="button" id="btn-sns-add-profile" class="sns-inline-accent">+ 新增</button>
+          </div>
+
+          <div class="sns-provider-tabs" role="tablist" aria-label="接口协议">
+            <button type="button" class="sns-provider-tab is-active" data-provider="openai">OpenAI 兼容</button>
+            <button type="button" class="sns-provider-tab" data-provider="gemini">Gemini</button>
+          </div>
+
+          <div class="sns-config-fields">
+            <div class="field-group">
+              <label class="field-label" for="sns-cfg-name">名称</label>
+              <input id="sns-cfg-name" class="line-input" type="text" placeholder="例如：de-sub / Gemini 免费（留空按域名）" />
+            </div>
+            <div class="field-group">
+              <label class="field-label" for="sns-cfg-url">地址</label>
+              <input id="sns-cfg-url" class="line-input" type="url" inputmode="url" autocapitalize="off" autocorrect="off" spellcheck="false" placeholder="https://api.openai.com/v1" />
+            </div>
+            <div class="field-group">
+              <label class="field-label" for="sns-cfg-key">
+                Key <span id="sns-cfg-key-hint" class="sns-key-hint"></span>
+              </label>
+              <input id="sns-cfg-key" class="line-input" type="password" autocapitalize="off" autocorrect="off" spellcheck="false" placeholder="粘贴 API Key（留空保留已存）" />
+            </div>
+            <div class="field-group">
+              <div class="sns-model-head">
+                <label class="field-label" for="sns-cfg-model">模型</label>
+                <button type="button" id="btn-sns-fetch-models" class="sns-inline-accent">检测可用模型</button>
+              </div>
+              <input id="sns-cfg-model" class="line-input" type="text" autocapitalize="off" autocorrect="off" spellcheck="false" placeholder="点右上检测模型，或直接输入模型名" />
+              <input id="sns-model-filter" class="line-input sns-model-filter is-hidden" type="text" autocapitalize="off" autocorrect="off" spellcheck="false" placeholder="筛选已检测模型…" />
+              <div id="sns-model-presets" class="sns-model-presets" aria-label="检测到的可用模型"></div>
+            </div>
+          </div>
+
+          <div id="sns-cfg-note" class="sns-cfg-note"></div>
+
+          <div class="sns-config-actions">
+            <button type="submit" class="sns-cfg-save">保存</button>
+            <button type="button" id="btn-sns-test" class="plain-link">测试连接</button>
+            <button type="button" id="btn-sns-clear-key" class="plain-link">清 Key</button>
+            <button type="button" id="btn-sns-delete-profile" class="plain-link plain-link-muted">删此接口</button>
+          </div>
+        </form>
+      </div>
 
       <!-- P5 SNS Messenger Stream -->
       <main id="sns-messages" class="sns-messages" aria-label="与 Navi 的对话">

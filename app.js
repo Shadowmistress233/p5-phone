@@ -1,10 +1,12 @@
 import { renderMapSvg, resetMapCamera } from "./map-svg.js";
 import {
-  DEFAULT_PROVIDER_PRESETS,
-  MODEL_QUICK_PRESETS,
-  loadSnsHistory,
-  saveSnsHistory,
-  clearSnsHistory,
+  DEFAULT_PROVIDER_URLS,
+  MAX_CONTEXT_MESSAGES,
+  createEmptyThread,
+  deriveThreadTitle,
+  loadSnsThreads,
+  saveSnsThreads,
+  buildBoundedContextMessages,
   buildNaviSystemPrompt,
   buildLocalDemoResponse,
   createAIClient
@@ -149,20 +151,62 @@ function cropAvatarFileToDataUrl(file) {
   });
 }
 
-// P5 SNS Strategist AI state
-let snsMessages = loadSnsHistory();
-let snsConfig = {
-  ...DEFAULT_PROVIDER_PRESETS.openai,
-  hasApiKey: false,
-  apiKeyMasked: ""
+// P5 SNS (Navi) Multi-Profile & Multi-Thread state
+let snsThreadStore = loadSnsThreads();
+let snsAIStore = {
+  activeProfileId: "default",
+  profiles: [
+    {
+      id: "default",
+      name: "默认接口",
+      provider: "openai",
+      baseUrl: "",
+      model: "",
+      cachedModels: [],
+      hasApiKey: false,
+      apiKeyMasked: ""
+    }
+  ]
 };
+let snsDrawerTab = "threads"; // "threads" | "api"
+let snsEditingProfileId = "default"; // null when creating a brand new profile
 let snsDraftProvider = "openai";
+let snsModelFilter = "";
 let isSnsConfigOpen = false;
 let isSnsBusy = false;
 let isSnsTesting = false;
+let isSnsFetchingModels = false;
 let snsConfigStatusText = "";
 let snsConfigStatusKind = ""; // "" | "ok" | "err"
 let aiClient = null;
+
+function getActiveAIProfile() {
+  return snsAIStore.profiles.find((p) => p.id === snsAIStore.activeProfileId) || snsAIStore.profiles[0];
+}
+
+function getEditingAIProfile() {
+  if (!snsEditingProfileId) return null;
+  return snsAIStore.profiles.find((p) => p.id === snsEditingProfileId) || getActiveAIProfile();
+}
+
+function getActiveSnsThread() {
+  let th = snsThreadStore.threads.find((t) => t.id === snsThreadStore.activeThreadId);
+  if (!th) {
+    th = snsThreadStore.threads[0] || createEmptyThread(getBeijingNow().dateKey);
+    if (!snsThreadStore.threads.length) snsThreadStore.threads.push(th);
+    snsThreadStore.activeThreadId = th.id;
+  }
+  return th;
+}
+
+function persistActiveSnsThread() {
+  const th = getActiveSnsThread();
+  th.title = deriveThreadTitle(th.messages);
+  th.updatedAt = Date.now();
+  if (!th.dateKey) th.dateKey = getBeijingNow().dateKey;
+  snsThreadStore.threads = [th, ...snsThreadStore.threads.filter((t) => t.id !== th.id)];
+  saveSnsThreads(snsThreadStore);
+}
 
 /* ==========================================================================
    BEIJING TIME (Asia/Shanghai) HELPERS
@@ -1949,20 +1993,155 @@ function splitBubbleLines(text) {
   return lines.length > 0 ? lines : [String(text || "").trim()];
 }
 
+function renderSnsThreadsDrawer() {
+  const activeThread = getActiveSnsThread();
+  const bounded = buildBoundedContextMessages(activeThread.messages);
+  const meter = document.getElementById("sns-ctx-meter");
+  if (meter) {
+    if (bounded.truncated) {
+      meter.textContent = `已自动截断：本轮仅带最近 ${bounded.sentCount}/${MAX_CONTEXT_MESSAGES} 条（约 ${bounded.charCount} 字）`;
+      meter.classList.add("is-trimmed");
+    } else {
+      meter.textContent = `本轮携带 ${bounded.sentCount}/${MAX_CONTEXT_MESSAGES} 条 · 约 ${bounded.charCount} 字（自动防超限）`;
+      meter.classList.remove("is-trimmed");
+    }
+  }
+
+  const ul = document.getElementById("sns-threads-list");
+  if (!ul) return;
+  ul.innerHTML = "";
+  for (const th of snsThreadStore.threads) {
+    const isActive = th.id === activeThread.id;
+    const msgCount = (th.messages || []).filter((m) => !m.isError).length;
+    const dateTag = th.dateKey ? th.dateKey.slice(5) : "";
+    const li = document.createElement("li");
+    li.className = `sns-thread-item${isActive ? " is-active" : ""}`;
+    li.innerHTML = `
+      <button type="button" class="sns-thread-select">
+        <span class="sns-thread-title">${escapeHtml(th.title || "新对话")}</span>
+        <span class="sns-thread-meta">${escapeHtml(dateTag ? `${dateTag} · ` : "")}${msgCount}条</span>
+      </button>
+      <button type="button" class="sns-thread-del" aria-label="删除对话">×</button>
+    `;
+    li.querySelector(".sns-thread-select").addEventListener("click", () => {
+      snsThreadStore.activeThreadId = th.id;
+      saveSnsThreads(snsThreadStore);
+      isSnsConfigOpen = false;
+      haptic("selection");
+      renderSns(true);
+    });
+    li.querySelector(".sns-thread-del").addEventListener("click", () => {
+      deleteSnsThread(th.id);
+    });
+    ul.appendChild(li);
+  }
+}
+
+function startNewSnsThread() {
+  const existingEmpty = snsThreadStore.threads.find((t) => (t.messages || []).length === 0);
+  if (existingEmpty) {
+    snsThreadStore.activeThreadId = existingEmpty.id;
+  } else {
+    const fresh = createEmptyThread(getBeijingNow().dateKey);
+    snsThreadStore.threads.unshift(fresh);
+    snsThreadStore.activeThreadId = fresh.id;
+  }
+  saveSnsThreads(snsThreadStore);
+  isSnsConfigOpen = false;
+  haptic("light");
+  renderSns(true);
+}
+
+function deleteSnsThread(threadId) {
+  snsThreadStore.threads = snsThreadStore.threads.filter((t) => t.id !== threadId);
+  if (snsThreadStore.threads.length === 0) {
+    const fresh = createEmptyThread(getBeijingNow().dateKey);
+    snsThreadStore.threads.push(fresh);
+    snsThreadStore.activeThreadId = fresh.id;
+  } else if (!snsThreadStore.threads.some((t) => t.id === snsThreadStore.activeThreadId)) {
+    snsThreadStore.activeThreadId = snsThreadStore.threads[0].id;
+  }
+  saveSnsThreads(snsThreadStore);
+  haptic("light");
+  renderSns(true);
+}
+
+function populateProfileFormFields(profile) {
+  const nameEl = document.getElementById("sns-cfg-name");
+  const urlEl = document.getElementById("sns-cfg-url");
+  const modelEl = document.getElementById("sns-cfg-model");
+  const keyEl = document.getElementById("sns-cfg-key");
+  const filterEl = document.getElementById("sns-model-filter");
+
+  snsModelFilter = "";
+  if (filterEl) filterEl.value = "";
+  if (profile) {
+    snsDraftProvider = profile.provider === "gemini" ? "gemini" : "openai";
+    if (nameEl) nameEl.value = profile.name || "";
+    if (urlEl) urlEl.value = profile.baseUrl || "";
+    if (modelEl) modelEl.value = profile.model || "";
+  } else {
+    snsDraftProvider = "openai";
+    if (nameEl) nameEl.value = "";
+    if (urlEl) urlEl.value = "";
+    if (modelEl) modelEl.value = "";
+  }
+  if (keyEl) keyEl.value = "";
+}
+
 function renderSnsModelPresets(modelEl) {
   const host = document.getElementById("sns-model-presets");
+  const filterEl = document.getElementById("sns-model-filter");
   if (!host || !modelEl) return;
-  const list = MODEL_QUICK_PRESETS[snsDraftProvider] || [];
+
+  const editing = getEditingAIProfile();
+  const discovered = editing?.cachedModels || [];
   const currentVal = modelEl.value.trim();
+
+  if (filterEl) {
+    filterEl.classList.toggle("is-hidden", discovered.length <= 6);
+  }
+
   host.innerHTML = "";
-  for (const m of list) {
+  if (discovered.length === 0) {
+    host.innerHTML = `<span class="sns-model-empty">尚未检测：填好地址和 Key 后点「检测可用模型」即可选择</span>`;
+    return;
+  }
+
+  const keyword = snsModelFilter.trim().toLowerCase();
+  const filtered = keyword
+    ? discovered.filter((m) => m.toLowerCase().includes(keyword))
+    : discovered;
+
+  if (filtered.length === 0) {
+    host.innerHTML = `<span class="sns-model-empty">没有匹配「${escapeHtml(snsModelFilter)}」的模型</span>`;
+    return;
+  }
+
+  for (const m of filtered.slice(0, 80)) {
     const btn = document.createElement("button");
     btn.type = "button";
     btn.className = `sns-model-pick${currentVal === m ? " is-picked" : ""}`;
     btn.textContent = m;
-    btn.addEventListener("click", () => {
+    btn.addEventListener("click", async () => {
       modelEl.value = m;
       renderSnsModelPresets(modelEl);
+      if (editing) {
+        const saved = await aiClient.saveProfile({
+          id: editing.id,
+          name: document.getElementById("sns-cfg-name")?.value.trim() || editing.name,
+          provider: snsDraftProvider,
+          baseUrl: document.getElementById("sns-cfg-url")?.value.trim() || editing.baseUrl,
+          model: m,
+          activate: true
+        });
+        if (saved?.ok) {
+          snsConfigStatusText = `已切换模型：${m}`;
+          snsConfigStatusKind = "ok";
+          haptic("selection");
+          renderSns();
+        }
+      }
     });
     host.appendChild(btn);
   }
@@ -1970,26 +2149,67 @@ function renderSnsModelPresets(modelEl) {
 
 function syncSnsConfigPanelInputs() {
   const panel = document.getElementById("sns-config-panel");
+  const threadsBody = document.getElementById("sns-panel-threads");
+  const apiBody = document.getElementById("sns-panel-api");
+  if (!panel || !threadsBody || !apiBody) return;
+
+  panel.querySelectorAll(".sns-drawer-tab").forEach((tab) => {
+    tab.classList.toggle("is-active", tab.dataset.drawerTab === snsDrawerTab);
+  });
+  threadsBody.classList.toggle("is-hidden", snsDrawerTab !== "threads");
+  apiBody.classList.toggle("is-hidden", snsDrawerTab !== "api");
+
+  if (snsDrawerTab === "threads") {
+    renderSnsThreadsDrawer();
+    return;
+  }
+
+  const profilesHost = document.getElementById("sns-profiles-list");
+  if (profilesHost) {
+    profilesHost.innerHTML = "";
+    for (const pf of snsAIStore.profiles) {
+      const btn = document.createElement("button");
+      btn.type = "button";
+      const isSelected = snsEditingProfileId === pf.id;
+      btn.className = `sns-profile-pill${isSelected ? " is-active" : ""}`;
+      btn.innerHTML = `${pf.hasApiKey ? `<span class="sns-profile-dot"></span>` : ""}${escapeHtml(pf.name)}`;
+      btn.addEventListener("click", () => {
+        snsEditingProfileId = pf.id;
+        aiClient.selectProfile(pf.id);
+        populateProfileFormFields(pf);
+        snsConfigStatusText = "";
+        snsConfigStatusKind = "";
+        haptic("selection");
+        renderSns();
+      });
+      profilesHost.appendChild(btn);
+    }
+    if (snsEditingProfileId === null) {
+      const draftPill = document.createElement("span");
+      draftPill.className = "sns-profile-pill is-active";
+      draftPill.textContent = "新接口 *";
+      profilesHost.appendChild(draftPill);
+    }
+  }
+
+  const editing = getEditingAIProfile();
   const urlEl = document.getElementById("sns-cfg-url");
   const modelEl = document.getElementById("sns-cfg-model");
-  const keyEl = document.getElementById("sns-cfg-key");
   const hintEl = document.getElementById("sns-cfg-key-hint");
   const noteEl = document.getElementById("sns-cfg-note");
   const testBtn = document.getElementById("btn-sns-test");
+  const fetchBtn = document.getElementById("btn-sns-fetch-models");
+  const delBtn = document.getElementById("btn-sns-delete-profile");
 
-  if (!panel || !urlEl || !modelEl || !keyEl) return;
-
-  panel.querySelectorAll(".sns-provider-tab").forEach((tab) => {
+  apiBody.querySelectorAll(".sns-provider-tab").forEach((tab) => {
     tab.classList.toggle("is-active", tab.dataset.provider === snsDraftProvider);
   });
 
-  const preset = DEFAULT_PROVIDER_PRESETS[snsDraftProvider] || DEFAULT_PROVIDER_PRESETS.openai;
-  urlEl.placeholder = preset.baseUrl;
-  modelEl.placeholder = preset.model;
-  renderSnsModelPresets(modelEl);
+  if (urlEl) urlEl.placeholder = DEFAULT_PROVIDER_URLS[snsDraftProvider] || DEFAULT_PROVIDER_URLS.openai;
+  if (modelEl) renderSnsModelPresets(modelEl);
 
   if (hintEl) {
-    hintEl.textContent = snsConfig.hasApiKey ? `已存 ${snsConfig.apiKeyMasked}` : "未填";
+    hintEl.textContent = editing?.hasApiKey ? `已存 ${editing.apiKeyMasked}` : "未填";
   }
 
   if (noteEl) {
@@ -1997,30 +2217,38 @@ function syncSnsConfigPanelInputs() {
     if (snsConfigStatusText) {
       noteEl.textContent = snsConfigStatusText;
     } else if (snsDraftProvider === "gemini") {
-      noteEl.textContent = "未绑结算账号的免费 Key 达上限只停用不扣费。";
+      noteEl.textContent = "未绑结算账号的免费 Key 达上限只停用不扣费；支持多份 Key 分开保存。";
     } else {
       noteEl.textContent = isNativeIOS()
-        ? "支持中转站（填根域名或 /v1 均可），Key 仅存本机钥匙串。"
-        : "支持 OpenAI 兼容中转站；如网页受 CORS 限制，在 iPhone 原生 App 内可直连。";
+        ? "支持多份中转站与独立 Key（加密存本机钥匙串），点「检测可用模型」自动拉取。"
+        : "支持多份 OpenAI 兼容中转站；如网页受 CORS 拦截，在 iPhone 原生 App 内可直连。";
     }
   }
 
+  if (fetchBtn) {
+    fetchBtn.disabled = isSnsFetchingModels;
+    fetchBtn.textContent = isSnsFetchingModels ? "检测中…" : "检测可用模型";
+  }
   if (testBtn) {
     testBtn.disabled = isSnsTesting;
     testBtn.textContent = isSnsTesting ? "测试中…" : "测试连接";
   }
+  if (delBtn) {
+    delBtn.classList.toggle("is-hidden", snsEditingProfileId === null || snsAIStore.profiles.length <= 1);
+  }
 }
 
-function openSnsConfigPanel(forceState) {
+function openSnsConfigPanel(forceState, preferredTab) {
   isSnsConfigOpen = typeof forceState === "boolean" ? forceState : !isSnsConfigOpen;
   if (isSnsConfigOpen) {
-    snsDraftProvider = snsConfig.provider === "gemini" ? "gemini" : "openai";
-    const urlEl = document.getElementById("sns-cfg-url");
-    const modelEl = document.getElementById("sns-cfg-model");
-    const keyEl = document.getElementById("sns-cfg-key");
-    if (urlEl) urlEl.value = snsConfig.baseUrl || DEFAULT_PROVIDER_PRESETS[snsDraftProvider].baseUrl;
-    if (modelEl) modelEl.value = snsConfig.model || DEFAULT_PROVIDER_PRESETS[snsDraftProvider].model;
-    if (keyEl) keyEl.value = "";
+    const active = getActiveAIProfile();
+    if (preferredTab) {
+      snsDrawerTab = preferredTab;
+    } else {
+      snsDrawerTab = active?.hasApiKey ? "threads" : "api";
+    }
+    snsEditingProfileId = active?.id || null;
+    populateProfileFormFields(active);
     snsConfigStatusText = "";
     snsConfigStatusKind = "";
   }
@@ -2034,7 +2262,8 @@ function getProposalBadgeLabel(p) {
 }
 
 function acceptSnsProposal(msgId, proposalId) {
-  const msg = snsMessages.find((m) => m.id === msgId);
+  const activeThread = getActiveSnsThread();
+  const msg = activeThread.messages.find((m) => m.id === msgId);
   const prop = msg?.proposals?.find((p) => p.id === proposalId);
   if (!prop) return;
 
@@ -2054,11 +2283,11 @@ function acceptSnsProposal(msgId, proposalId) {
     prop.accepted = true;
     const slotLabel = scheduleData.slots.find((s) => s.id === targetSlotId)?.label || "今天";
     const tStr = formatBeijingHHMM(bjNow);
-    snsMessages.push(
+    activeThread.messages.push(
       { id: `u-${Date.now().toString(36)}`, role: "user", content: `就「${prop.title}」吧`, time: tStr },
       { id: `a-${(Date.now() + 1).toString(36)}`, role: "assistant", content: `排进${slotLabel}了。`, proposals: [], time: tStr }
     );
-    saveSnsHistory(snsMessages);
+    persistActiveSnsThread();
     haptic("medium");
     renderSns(true);
     return;
@@ -2069,7 +2298,7 @@ function acceptSnsProposal(msgId, proposalId) {
       (l) => l.id === prop.locationId || l.name === prop.locationName
     );
     prop.accepted = true;
-    saveSnsHistory(snsMessages);
+    persistActiveSnsThread();
     if (loc) {
       selectedLocationId = loc.id;
       selectedActivityId = getLocationActivities(loc.id)[0]?.id || null;
@@ -2084,7 +2313,7 @@ function acceptSnsProposal(msgId, proposalId) {
   if (prop.type === "openQuest") {
     const q = getQuests().find((item) => item.id === prop.questId) || getQuests().find((item) => item.status !== "archived");
     prop.accepted = true;
-    saveSnsHistory(snsMessages);
+    persistActiveSnsThread();
     haptic("light");
     if (q) {
       openQuestDetail(q.id);
@@ -2163,7 +2392,9 @@ function renderSns(scrollToBottom = false) {
 
   if (!list) return;
 
-  if (dot) dot.classList.toggle("is-ready", Boolean(snsConfig.hasApiKey));
+  const activeProfile = getActiveAIProfile();
+  const isReady = Boolean(activeProfile?.hasApiKey && activeProfile?.model);
+  if (dot) dot.classList.toggle("is-ready", isReady);
   if (cfgBtn) cfgBtn.classList.toggle("is-open", isSnsConfigOpen);
   if (panel) {
     panel.classList.toggle("is-hidden", !isSnsConfigOpen);
@@ -2175,18 +2406,22 @@ function renderSns(scrollToBottom = false) {
   }
 
   const snapshot = buildSnsContextSnapshot();
+  const activeThread = getActiveSnsThread();
+  const messages = activeThread.messages || [];
   list.innerHTML = "";
 
-  if (snsMessages.length === 0) {
+  if (messages.length === 0) {
     const lines = getNaviGreetingLines(snapshot);
     const extraChips = [];
-    if (!snsConfig.hasApiKey) {
+    if (!activeProfile?.hasApiKey) {
       lines.push("还没联网，点右上角 Navi 填一下接口就能聊。");
       extraChips.push({
         label: "先看个参考排法",
         attr: "data-sns-run-demo",
         onClick: () => runSnsDemo("今天下午和晚上怎么排？我想把学习和打游戏都顾上。")
       });
+    } else if (!activeProfile?.model) {
+      lines.push("Key 存好了，点右上角 Navi 检测一下可用模型就能开始。");
     }
     list.appendChild(buildAiTurnElement({
       lines,
@@ -2196,7 +2431,7 @@ function renderSns(scrollToBottom = false) {
     }));
   } else {
     let prevRole = "";
-    for (const msg of snsMessages) {
+    for (const msg of messages) {
       if (msg.role === "user") {
         const turn = document.createElement("article");
         turn.className = "sns-turn sns-turn-user";
@@ -2227,7 +2462,7 @@ function renderSns(scrollToBottom = false) {
     list.appendChild(buildAiTurnElement({
       lines: ["正在看你的日程…"],
       isThinking: true,
-      showAvatar: snsMessages[snsMessages.length - 1]?.role !== "assistant"
+      showAvatar: messages[messages.length - 1]?.role !== "assistant"
     }));
   }
 
@@ -2243,21 +2478,22 @@ function runSnsDemo(promptText) {
   const timeStr = formatBeijingHHMM(bjNow);
   const snapshot = buildSnsContextSnapshot();
   const demo = buildLocalDemoResponse(promptText, snapshot);
+  const activeThread = getActiveSnsThread();
 
-  snsMessages.push({
+  activeThread.messages.push({
     id: `u-${Date.now().toString(36)}`,
     role: "user",
     content: promptText,
     time: timeStr
   });
-  snsMessages.push({
+  activeThread.messages.push({
     id: `a-${Date.now().toString(36)}`,
     role: "assistant",
     content: demo.reply,
     proposals: demo.proposals,
     time: timeStr
   });
-  saveSnsHistory(snsMessages);
+  persistActiveSnsThread();
   haptic("light");
   renderSns(true);
 }
@@ -2266,23 +2502,32 @@ async function sendSnsMessage(rawText) {
   const text = String(rawText || "").trim();
   if (!text || isSnsBusy) return;
 
-  if (!snsConfig.hasApiKey) {
-    openSnsConfigPanel(true);
-    snsConfigStatusText = "还没填 Key，填完点「保存」就能直接和 Navi 聊。";
+  const activeProfile = getActiveAIProfile();
+  if (!activeProfile?.hasApiKey) {
+    openSnsConfigPanel(true, "api");
+    snsConfigStatusText = "还没填 Key，填完点「检测可用模型」选个模型就能聊。";
     snsConfigStatusKind = "err";
     runSnsDemo(text);
+    return;
+  }
+  if (!activeProfile?.model) {
+    openSnsConfigPanel(true, "api");
+    snsConfigStatusText = "先点「检测可用模型」挑一个模型。";
+    snsConfigStatusKind = "err";
+    renderSns();
     return;
   }
 
   const bjNow = getBeijingNow();
   const timeStr = formatBeijingHHMM(bjNow);
-  snsMessages.push({
+  const activeThread = getActiveSnsThread();
+  activeThread.messages.push({
     id: `u-${Date.now().toString(36)}`,
     role: "user",
     content: text,
     time: timeStr
   });
-  saveSnsHistory(snsMessages);
+  persistActiveSnsThread();
 
   isSnsBusy = true;
   haptic("light");
@@ -2290,20 +2535,17 @@ async function sendSnsMessage(rawText) {
 
   const snapshot = buildSnsContextSnapshot();
   const systemPrompt = buildNaviSystemPrompt(snapshot);
-  const recentTurnMessages = snsMessages
-    .filter((m) => !m.isError)
-    .slice(-10)
-    .map((m) => ({ role: m.role, content: m.content }));
+  const bounded = buildBoundedContextMessages(activeThread.messages);
 
   const res = await aiClient.chat({
     systemPrompt,
-    messages: recentTurnMessages
+    messages: bounded.messages
   });
 
   isSnsBusy = false;
   const replyTime = formatBeijingHHMM(getBeijingNow());
   if (res.ok) {
-    snsMessages.push({
+    activeThread.messages.push({
       id: `a-${Date.now().toString(36)}`,
       role: "assistant",
       content: res.reply,
@@ -2312,7 +2554,7 @@ async function sendSnsMessage(rawText) {
     });
     haptic("medium");
   } else {
-    snsMessages.push({
+    activeThread.messages.push({
       id: `e-${Date.now().toString(36)}`,
       role: "assistant",
       content: res.error || "刚刚没连上，点右上角 Navi 检查下接口。",
@@ -2322,7 +2564,7 @@ async function sendSnsMessage(rawText) {
     });
     haptic("warning");
   }
-  saveSnsHistory(snsMessages);
+  persistActiveSnsThread();
   renderSns(true);
 }
 
@@ -2523,23 +2765,46 @@ function bindEvents() {
     showToast("已清空今日自定义安排");
   });
 
-  // SNS Strategist events
+  // SNS (Navi) Multi-Profile & Threads Drawer events
   document.getElementById("btn-sns-config").addEventListener("click", () => {
     haptic("selection");
     openSnsConfigPanel();
   });
 
-  document.getElementById("btn-sns-clear").addEventListener("click", () => {
-    if (snsMessages.length === 0) return;
-    snsMessages = [];
-    clearSnsHistory();
-    isSnsConfigOpen = false;
-    haptic("light");
+  document.querySelectorAll(".sns-drawer-tab").forEach((tab) => {
+    tab.addEventListener("click", () => {
+      const nextTab = tab.dataset.drawerTab === "api" ? "api" : "threads";
+      if (nextTab === snsDrawerTab) return;
+      snsDrawerTab = nextTab;
+      if (nextTab === "api") {
+        const active = getActiveAIProfile();
+        snsEditingProfileId = active?.id || null;
+        populateProfileFormFields(active);
+      }
+      haptic("selection");
+      renderSns();
+    });
+  });
+
+  document.getElementById("btn-sns-new-thread").addEventListener("click", startNewSnsThread);
+
+  document.getElementById("btn-sns-add-profile").addEventListener("click", () => {
+    snsEditingProfileId = null;
+    populateProfileFormFields(null);
+    snsConfigStatusText = "填写新接口信息后点「保存」或「检测可用模型」。";
+    snsConfigStatusKind = "";
+    haptic("selection");
     renderSns();
+    document.getElementById("sns-cfg-url")?.focus();
   });
 
   document.getElementById("sns-cfg-model").addEventListener("input", (ev) => {
     renderSnsModelPresets(ev.target);
+  });
+
+  document.getElementById("sns-model-filter").addEventListener("input", (ev) => {
+    snsModelFilter = ev.target.value || "";
+    renderSnsModelPresets(document.getElementById("sns-cfg-model"));
   });
 
   document.getElementById("input-navi-avatar").addEventListener("change", async (ev) => {
@@ -2567,14 +2832,9 @@ function bindEvents() {
       const nextProvider = tab.dataset.provider === "gemini" ? "gemini" : "openai";
       if (nextProvider === snsDraftProvider) return;
       snsDraftProvider = nextProvider;
-      const preset = DEFAULT_PROVIDER_PRESETS[nextProvider];
       const urlEl = document.getElementById("sns-cfg-url");
-      const modelEl = document.getElementById("sns-cfg-model");
-      if (urlEl) {
-        urlEl.value = snsConfig.provider === nextProvider && snsConfig.baseUrl ? snsConfig.baseUrl : preset.baseUrl;
-      }
-      if (modelEl) {
-        modelEl.value = snsConfig.provider === nextProvider && snsConfig.model ? snsConfig.model : preset.model;
+      if (urlEl && !urlEl.value.trim()) {
+        urlEl.placeholder = DEFAULT_PROVIDER_URLS[nextProvider];
       }
       snsConfigStatusText = "";
       snsConfigStatusKind = "";
@@ -2582,21 +2842,39 @@ function bindEvents() {
     });
   });
 
-  document.getElementById("sns-config-panel").addEventListener("submit", async (ev) => {
-    ev.preventDefault();
+  async function saveDraftProfileFromForm() {
+    const nameVal = document.getElementById("sns-cfg-name").value.trim();
     const urlVal = document.getElementById("sns-cfg-url").value.trim();
     const modelVal = document.getElementById("sns-cfg-model").value.trim();
     const keyVal = document.getElementById("sns-cfg-key").value.trim();
 
-    const res = await aiClient.saveConfig({
+    const res = await aiClient.saveProfile({
+      ...(snsEditingProfileId ? { id: snsEditingProfileId } : {}),
+      name: nameVal,
       provider: snsDraftProvider,
       baseUrl: urlVal,
       model: modelVal,
-      apiKey: keyVal
+      apiKey: keyVal,
+      activate: true
     });
     if (res?.ok) {
-      document.getElementById("sns-cfg-key").value = "";
-      snsConfigStatusText = "已保存。";
+      if (res.savedId) snsEditingProfileId = res.savedId;
+      else snsEditingProfileId = snsAIStore.activeProfileId;
+      if (keyVal) document.getElementById("sns-cfg-key").value = "";
+      const savedPf = getEditingAIProfile();
+      if (savedPf && !nameVal) {
+        const nameEl = document.getElementById("sns-cfg-name");
+        if (nameEl) nameEl.value = savedPf.name;
+      }
+    }
+    return res;
+  }
+
+  document.getElementById("sns-panel-api").addEventListener("submit", async (ev) => {
+    ev.preventDefault();
+    const res = await saveDraftProfileFromForm();
+    if (res?.ok) {
+      snsConfigStatusText = "配置已保存。";
       snsConfigStatusKind = "ok";
       haptic("success");
     } else {
@@ -2607,16 +2885,70 @@ function bindEvents() {
     renderSns();
   });
 
+  document.getElementById("btn-sns-fetch-models").addEventListener("click", async () => {
+    if (isSnsFetchingModels) return;
+    const saved = await saveDraftProfileFromForm();
+    if (!saved?.ok) {
+      snsConfigStatusText = saved?.error || "请先填写接口地址与 Key";
+      snsConfigStatusKind = "err";
+      renderSns();
+      return;
+    }
+
+    const targetId = snsEditingProfileId || snsAIStore.activeProfileId;
+    isSnsFetchingModels = true;
+    snsConfigStatusText = "正在从接口拉取可用模型列表…";
+    snsConfigStatusKind = "";
+    renderSns();
+
+    const res = await aiClient.fetchModels(targetId);
+    isSnsFetchingModels = false;
+    if (res?.ok) {
+      const count = (res.models || []).length;
+      const modelEl = document.getElementById("sns-cfg-model");
+      const updatedPf = getEditingAIProfile();
+      if (modelEl && !modelEl.value.trim() && updatedPf?.model) {
+        modelEl.value = updatedPf.model;
+      }
+      snsConfigStatusText = count > 0 ? `已检测到 ${count} 个模型，点击下方列表即可选中。` : "接口连通但未返回模型列表，可手动输入模型名。";
+      snsConfigStatusKind = count > 0 ? "ok" : "";
+      haptic("success");
+    } else {
+      snsConfigStatusText = res?.error || "拉取模型失败，请检查地址和 Key。";
+      snsConfigStatusKind = "err";
+      haptic("warning");
+    }
+    renderSns();
+  });
+
   document.getElementById("btn-sns-clear-key").addEventListener("click", async () => {
-    const res = await aiClient.saveConfig({
+    if (!snsEditingProfileId) return;
+    const res = await aiClient.saveProfile({
+      id: snsEditingProfileId,
+      name: document.getElementById("sns-cfg-name").value.trim(),
       provider: snsDraftProvider,
       baseUrl: document.getElementById("sns-cfg-url").value.trim(),
       model: document.getElementById("sns-cfg-model").value.trim(),
-      clearApiKey: true
+      clearApiKey: true,
+      activate: true
     });
     if (res?.ok) {
       document.getElementById("sns-cfg-key").value = "";
-      snsConfigStatusText = "已清除本机保存的 API Key。";
+      snsConfigStatusText = "已清除此接口的 Key。";
+      snsConfigStatusKind = "";
+      haptic("light");
+      renderSns();
+    }
+  });
+
+  document.getElementById("btn-sns-delete-profile").addEventListener("click", async () => {
+    if (!snsEditingProfileId || snsAIStore.profiles.length <= 1) return;
+    const res = await aiClient.deleteProfile(snsEditingProfileId);
+    if (res?.ok) {
+      const nextActive = getActiveAIProfile();
+      snsEditingProfileId = nextActive?.id || null;
+      populateProfileFormFields(nextActive);
+      snsConfigStatusText = "已删除该接口。";
       snsConfigStatusKind = "";
       haptic("light");
       renderSns();
@@ -2625,37 +2957,28 @@ function bindEvents() {
 
   document.getElementById("btn-sns-test").addEventListener("click", async () => {
     if (isSnsTesting) return;
-    // Save current inputs first so user can test immediately without clicking Save twice
-    const urlVal = document.getElementById("sns-cfg-url").value.trim();
-    const modelVal = document.getElementById("sns-cfg-model").value.trim();
-    const keyVal = document.getElementById("sns-cfg-key").value.trim();
-    const saved = await aiClient.saveConfig({
-      provider: snsDraftProvider,
-      baseUrl: urlVal,
-      model: modelVal,
-      apiKey: keyVal
-    });
+    const saved = await saveDraftProfileFromForm();
     if (!saved?.ok) {
       snsConfigStatusText = saved?.error || "请检查接口地址";
       snsConfigStatusKind = "err";
       renderSns();
       return;
     }
-    if (keyVal) document.getElementById("sns-cfg-key").value = "";
 
+    const targetId = snsEditingProfileId || snsAIStore.activeProfileId;
     isSnsTesting = true;
-    snsConfigStatusText = "正在向接口发送握手测试…";
+    snsConfigStatusText = "正在握手测试…";
     snsConfigStatusKind = "";
     renderSns();
 
-    const result = await aiClient.testConnection();
+    const result = await aiClient.testConnection(targetId);
     isSnsTesting = false;
     if (result?.ok) {
-      snsConfigStatusText = `连接成功 (${result.latencyMs ?? 0}ms · ${result.model || snsConfig.model})`;
+      snsConfigStatusText = `连通 (${result.latencyMs ?? 0}ms · ${result.model || getEditingAIProfile()?.model || ""})`;
       snsConfigStatusKind = "ok";
       haptic("success");
     } else {
-      snsConfigStatusText = result?.error || "连接失败，请核对地址、模型名与 Key。";
+      snsConfigStatusText = result?.error || "连接失败，请核对地址、模型与 Key。";
       snsConfigStatusKind = "err";
       haptic("warning");
     }
@@ -2837,9 +3160,11 @@ function attachNativeBridge() {
 
 async function init() {
   aiClient = createAIClient({
-    onConfigUpdate(cfg) {
-      snsConfig = { ...snsConfig, ...cfg };
-      if (!isSnsConfigOpen) snsDraftProvider = snsConfig.provider === "gemini" ? "gemini" : "openai";
+    onStoreUpdate(store) {
+      snsAIStore = store;
+      if (snsEditingProfileId !== null && !store.profiles.some((p) => p.id === snsEditingProfileId)) {
+        snsEditingProfileId = store.activeProfileId;
+      }
       if (currentView === "sns") renderSns();
     }
   });

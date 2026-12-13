@@ -3,7 +3,7 @@ import Security
 
 @MainActor
 final class AIChatService {
-    private enum Provider: String {
+    private enum Provider: String, Codable {
         case openai, gemini
 
         var baseUrl: String {
@@ -12,23 +12,24 @@ final class AIChatService {
             case .gemini: return "https://generativelanguage.googleapis.com/v1beta"
             }
         }
-
-        var model: String {
-            switch self {
-            case .openai: return "claude-sonnet-5-5"
-            case .gemini: return "gemini-2.5-flash"
-            }
-        }
     }
 
-    private struct Config {
+    private struct Profile: Codable {
+        let id: String
+        let name: String
         let provider: Provider
         let baseUrl: String
-        let model: String
+        var model: String
+        var cachedModels: [String]
 
-        var fields: [String: String] {
-            ["provider": provider.rawValue, "baseUrl": baseUrl, "model": model]
-        }
+        static let empty = Profile(
+            id: "default", name: "默认接口", provider: .openai, baseUrl: "", model: "", cachedModels: []
+        )
+    }
+
+    private struct ProfileStore: Codable {
+        var activeProfileId = Profile.empty.id
+        var profiles = [Profile.empty]
     }
 
     private struct ServiceError: LocalizedError {
@@ -44,22 +45,35 @@ final class AIChatService {
             newRequest request: URLRequest, completionHandler: @escaping (URLRequest?) -> Void
         ) {
             guard let from = response.url, let to = request.url,
-                  from.scheme == to.scheme, from.host == to.host, from.port == to.port,
-                  request.httpMethod == "POST" else {
+                  from.scheme?.lowercased() == to.scheme?.lowercased(),
+                  from.host?.lowercased() == to.host?.lowercased(),
+                  effectivePort(from) == effectivePort(to),
+                  to.user == nil, to.password == nil,
+                  request.httpMethod == "GET" || request.httpMethod == "POST" else {
                 completionHandler(nil)
                 return
             }
             completionHandler(request)
         }
+
+        private func effectivePort(_ url: URL) -> Int {
+            url.port ?? (url.scheme?.lowercased() == "https" ? 443 : 80)
+        }
     }
 
     private let defaults = UserDefaults.standard
-    private let configKey = "p5_phone_ai_config_v1"
-    private let keychainQuery: [String: Any] = [
-        kSecClass as String: kSecClassGenericPassword,
-        kSecAttrService as String: "com.p5phone.ai",
-        kSecAttrAccount as String: "api_key"
-    ]
+    private let profilesKey = "p5_phone_ai_profiles_v2"
+    private let legacyConfigKey = "p5_phone_ai_config_v1"
+    private var modelFetches: [String: UUID] = [:]
+
+    private func keychainQuery(profileId: String?) -> [String: Any] {
+        [
+            kSecClass as String: kSecClassGenericPassword,
+            kSecAttrService as String: "com.p5phone.ai",
+            kSecAttrAccount as String: profileId.map { "api_key_\($0)" } ?? "api_key"
+        ]
+    }
+
     private let redirectGuard = RedirectGuard()
     private let session: URLSession = {
         let configuration = URLSessionConfiguration.ephemeral
@@ -68,63 +82,191 @@ final class AIChatService {
         return URLSession(configuration: configuration)
     }()
 
-    private var config: Config {
-        let fields = defaults.dictionary(forKey: configKey) ?? [:]
-        let provider = (fields["provider"] as? String).flatMap(Provider.init(rawValue:)) ?? .openai
-        return Config(
-            provider: provider,
-            baseUrl: nonEmpty(fields["baseUrl"]) ?? provider.baseUrl,
-            model: nonEmpty(fields["model"]) ?? provider.model
-        )
+    private func loadProfiles() throws -> ProfileStore {
+        if let saved = defaults.object(forKey: profilesKey) {
+            if let data = saved as? Data,
+               let store = try? JSONDecoder().decode(ProfileStore.self, from: data),
+               store.profiles.contains(where: { $0.id == store.activeProfileId }) {
+                return store
+            }
+            throw ServiceError("无法读取 AI 接口设置。")
+        }
+
+        var store = ProfileStore()
+        if let legacy = defaults.dictionary(forKey: legacyConfigKey) {
+            let provider = (legacy["provider"] as? String).flatMap(Provider.init(rawValue:)) ?? .openai
+            let baseUrl = nonEmpty(legacy["baseUrl"]) ?? provider.baseUrl
+            let components = try? urlComponents(baseUrl, provider: provider)
+            store.profiles[0] = Profile(
+                id: Profile.empty.id, name: components?.host ?? Profile.empty.name,
+                provider: provider, baseUrl: components?.string ?? "", model: nonEmpty(legacy["model"]) ?? "",
+                cachedModels: []
+            )
+        }
+        let data = try JSONEncoder().encode(store)
+        if let key = try readApiKey(profileId: nil), !key.isEmpty {
+            try writeApiKey(key, profileId: Profile.empty.id)
+        }
+        defaults.set(data, forKey: profilesKey)
+        return store
+    }
+
+    private func profile(id: String?) throws -> Profile {
+        let store = try loadProfiles()
+        guard let profile = store.profiles.first(where: { $0.id == (id ?? store.activeProfileId) }) else {
+            throw ServiceError("找不到指定的 AI 接口。")
+        }
+        return profile
     }
 
     func publicConfigPayload() -> [String: Any] {
-        let key = (try? readApiKey()) ?? ""
-        var fields: [String: Any] = config.fields
-        if !key.isEmpty {
-            fields["baseUrl"] = redact(config.baseUrl, key: key)
-            fields["model"] = redact(config.model, key: key)
-        }
-        fields["hasApiKey"] = !key.isEmpty
-        fields["apiKeyMasked"] = key.isEmpty ? "" : "••••" + (key.count >= 6 ? String(key.suffix(4)) : "")
-        return fields
+        let store = (try? loadProfiles()) ?? ProfileStore()
+        return [
+            "activeProfileId": store.activeProfileId,
+            "profiles": store.profiles.map { profile -> [String: Any] in
+                let key = (try? readApiKey(profileId: profile.id)) ?? ""
+                return [
+                    "id": profile.id, "provider": profile.provider.rawValue,
+                    "name": redact(profile.name, key: key), "baseUrl": redact(profile.baseUrl, key: key),
+                    "model": redact(profile.model, key: key),
+                    "cachedModels": profile.cachedModels.map { redact($0, key: key) },
+                    "hasApiKey": !key.isEmpty,
+                    "apiKeyMasked": key.isEmpty ? "" : "••••" + (key.count >= 6 ? String(key.suffix(4)) : "")
+                ]
+            }
+        ]
     }
 
-    func saveConfig(_ payload: [String: Any]) throws {
+    func saveConfig(_ payload: [String: Any]) throws -> String {
         guard let rawProvider = payload["provider"] as? String,
               let provider = Provider(rawValue: rawProvider) else {
             throw ServiceError("请选择有效的 AI 服务商。")
         }
 
-        let baseUrl = nonEmpty(payload["baseUrl"]) ?? provider.baseUrl
-        let url = try urlComponents(baseUrl, provider: provider)
-        let next = Config(
-            provider: provider, baseUrl: url.string ?? baseUrl, model: nonEmpty(payload["model"]) ?? provider.model
+        var store = try loadProfiles()
+        let requestedId = nonEmpty(payload["id"])
+        let index = store.profiles.firstIndex { $0.id == requestedId }
+        let existing = index.map { store.profiles[$0] }
+        let id = existing?.id ?? UUID().uuidString
+        let baseUrl = (payload["baseUrl"] as? String ?? existing?.baseUrl ?? "")
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        let url = try urlComponents(baseUrl.isEmpty ? provider.baseUrl : baseUrl, provider: provider)
+        let fallbackName = url.host ?? "接口 \(store.profiles.count + 1)"
+        let name = nonEmpty(payload["name"] ?? existing?.name) ?? fallbackName
+        let model = (payload["model"] as? String ?? existing?.model ?? "")
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        let cachedModels = (payload["cachedModels"] as? [String]).map { Array(uniqueModels($0).prefix(300)) }
+        let next = Profile(
+            id: id, name: name, provider: provider, baseUrl: url.string ?? baseUrl, model: model,
+            cachedModels: cachedModels ?? existing?.cachedModels ?? []
         )
 
-        if payload["clearApiKey"] as? Bool == true {
-            let status = SecItemDelete(keychainQuery as CFDictionary)
-            guard status == errSecSuccess || status == errSecItemNotFound else {
-                throw ServiceError("无法清除钥匙串中的 API 密钥。")
-            }
-        } else if let key = nonEmpty(payload["apiKey"]) {
-            try writeApiKey(key)
+        if let index {
+            store.profiles[index] = next
+        } else {
+            store.profiles.append(next)
         }
-        defaults.set(next.fields, forKey: configKey)
+        if payload["activate"] as? Bool != false { store.activeProfileId = id }
+        let data = try JSONEncoder().encode(store)
+        if payload["clearApiKey"] as? Bool == true {
+            try deleteApiKey(profileId: id)
+        } else if let key = nonEmpty(payload["apiKey"]) {
+            try writeApiKey(key, profileId: id)
+        }
+        modelFetches[id] = nil
+        defaults.set(data, forKey: profilesKey)
+        return id
     }
 
-    func testConnection() async -> (ok: Bool, latencyMs: Int, model: String, error: String?) {
-        let config = self.config
+    func selectProfile(id: String) {
+        guard var store = try? loadProfiles(), store.profiles.contains(where: { $0.id == id }) else { return }
+        store.activeProfileId = id
+        if let data = try? JSONEncoder().encode(store) { defaults.set(data, forKey: profilesKey) }
+    }
+
+    func deleteProfile(id: String) throws {
+        var store = try loadProfiles()
+        guard let index = store.profiles.firstIndex(where: { $0.id == id }) else {
+            throw ServiceError("找不到指定的 AI 接口。")
+        }
+        store.profiles.remove(at: index)
+        if store.profiles.isEmpty { store.profiles = [Profile.empty] }
+        if store.activeProfileId == id { store.activeProfileId = store.profiles[0].id }
+        let data = try JSONEncoder().encode(store)
+        try deleteApiKey(profileId: id)
+        modelFetches[id] = nil
+        defaults.set(data, forKey: profilesKey)
+    }
+
+    func fetchModels(profileId: String? = nil) async -> (ok: Bool, profileId: String, models: [String], error: String?) {
+        var id = profileId ?? Profile.empty.id
+        var key = ""
+        do {
+            let profile = try profile(id: profileId)
+            id = profile.id
+            key = try requiredApiKey(profileId: id)
+            var request = URLRequest(url: try endpoint(profile, models: true), timeoutInterval: 45)
+            request.httpMethod = "GET"
+            authorize(&request, provider: profile.provider, key: key)
+
+            let token = UUID()
+            modelFetches[id] = token
+            defer {
+                if modelFetches[id] == token { modelFetches[id] = nil }
+            }
+            let json = try await responseObject(for: request, key: key)
+            let models = try modelIds(json, provider: profile.provider)
+                .filter { redact($0, key: key) == $0 }
+
+            var store = try loadProfiles()
+            guard modelFetches[id] == token,
+                  let index = store.profiles.firstIndex(where: { $0.id == id }) else {
+                throw ServiceError("AI 接口设置已更新，请重新获取模型。")
+            }
+            store.profiles[index].cachedModels = models
+            if store.profiles[index].model.isEmpty, let first = models.first {
+                store.profiles[index].model = first
+            }
+            defaults.set(try JSONEncoder().encode(store), forKey: profilesKey)
+            return (true, id, models, nil)
+        } catch {
+            return (false, id, [], redact(error.localizedDescription, key: key))
+        }
+    }
+
+    private func modelIds(_ json: [String: Any]?, provider: Provider) throws -> [String] {
+        switch provider {
+        case .openai:
+            if let data = json?["data"] as? [[String: Any]] {
+                return uniqueModels(data.compactMap { $0["id"] as? String }).sorted()
+            }
+        case .gemini:
+            if let models = json?["models"] as? [[String: Any]] {
+                let names = models.compactMap { model -> String? in
+                    if let methods = model["supportedGenerationMethods"],
+                       (methods as? [String])?.contains("generateContent") != true { return nil }
+                    return nonEmpty(model["name"]).map(geminiModelId)
+                }
+                return uniqueModels(names).sorted()
+            }
+        }
+        throw ServiceError("AI 服务返回的模型列表格式无效。")
+    }
+
+    func testConnection(profileId: String? = nil) async -> (ok: Bool, latencyMs: Int, model: String, error: String?) {
         let start = DispatchTime.now().uptimeNanoseconds
         let messages = [["role": "user", "content": "Reply with OK"]]
-        var model = config.model
+        var model = ""
+        var key = ""
         var failure: String?
         do {
-            let key = try requiredApiKey()
-            model = redact(model, key: key)
-            _ = try await completion(config, key: key, systemPrompt: "Reply with OK.", messages: messages, test: true)
+            let profile = try profile(id: profileId)
+            try requireModel(profile)
+            key = try requiredApiKey(profileId: profile.id)
+            model = redact(profile.model, key: key)
+            _ = try await completion(profile, key: key, systemPrompt: "Reply with OK.", messages: messages, test: true)
         } catch {
-            failure = error.localizedDescription
+            failure = redact(error.localizedDescription, key: key)
         }
         let latency = Int((DispatchTime.now().uptimeNanoseconds - start) / 1_000_000)
         return (failure == nil, latency, model, failure)
@@ -132,14 +274,23 @@ final class AIChatService {
 
     func chat(systemPrompt: String, messages: [[String: String]]) async throws
         -> (reply: String, proposals: [[String: Any]]) {
-        let config = self.config
-        let key = try requiredApiKey()
-        let text = try await completion(config, key: key, systemPrompt: systemPrompt, messages: messages, test: false)
-        return parseChat(text, key: key)
+        let profile = try profile(id: nil)
+        try requireModel(profile)
+        let key = try requiredApiKey(profileId: profile.id)
+        do {
+            let text = try await completion(profile, key: key, systemPrompt: systemPrompt, messages: messages, test: false)
+            return parseChat(text, key: key)
+        } catch {
+            throw ServiceError(redact(error.localizedDescription, key: key))
+        }
     }
 
-    private func readApiKey() throws -> String? {
-        var query = keychainQuery
+    private func requireModel(_ profile: Profile) throws {
+        guard !profile.model.isEmpty else { throw ServiceError("请先检测并选择一个模型。") }
+    }
+
+    private func readApiKey(profileId: String?) throws -> String? {
+        var query = keychainQuery(profileId: profileId)
         query[kSecReturnData as String] = true
         query[kSecMatchLimit as String] = kSecMatchLimitOne
         var result: CFTypeRef?
@@ -152,14 +303,15 @@ final class AIChatService {
         return key
     }
 
-    private func requiredApiKey() throws -> String {
-        guard let key = try readApiKey(), !key.isEmpty else {
+    private func requiredApiKey(profileId: String) throws -> String {
+        guard let key = try readApiKey(profileId: profileId), !key.isEmpty else {
             throw ServiceError("请先在 AI 设置中填写 API 密钥。")
         }
         return key
     }
 
-    private func writeApiKey(_ key: String) throws {
+    private func writeApiKey(_ key: String, profileId: String) throws {
+        let keychainQuery = keychainQuery(profileId: profileId)
         let attributes: [String: Any] = [
             kSecValueData as String: Data(key.utf8),
             kSecAttrAccessible as String: kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly
@@ -170,6 +322,13 @@ final class AIChatService {
         }
         guard status == errSecSuccess else {
             throw ServiceError("无法将 API 密钥保存到钥匙串。")
+        }
+    }
+
+    private func deleteApiKey(profileId: String) throws {
+        let status = SecItemDelete(keychainQuery(profileId: profileId) as CFDictionary)
+        guard status == errSecSuccess || status == errSecItemNotFound else {
+            throw ServiceError("无法清除钥匙串中的 API 密钥。")
         }
     }
 
@@ -189,24 +348,36 @@ final class AIChatService {
         return components
     }
 
-    private func endpoint(_ config: Config) throws -> URL {
-        var components = try urlComponents(config.baseUrl, provider: config.provider)
+    private func endpoint(_ profile: Profile, models: Bool = false) throws -> URL {
+        let baseUrl = profile.baseUrl.isEmpty ? profile.provider.baseUrl : profile.baseUrl
+        var components = try urlComponents(baseUrl, provider: profile.provider)
         var path = components.percentEncodedPath
         while path.hasSuffix("/") { path.removeLast() }
-        switch config.provider {
+        switch profile.provider {
         case .openai:
-            if !path.hasSuffix("/chat/completions") {
-                if !path.hasSuffix("/v1") && !path.hasSuffix("/v1beta/openai") { path += "/v1" }
-                path += "/chat/completions"
+            let suffixes = ["/chat/completions", "/models"]
+            if let suffix = suffixes.first(where: { path.hasSuffix($0) }) {
+                path.removeLast(suffix.count)
+            } else if !path.hasSuffix("/v1") && !path.hasSuffix("/v1beta/openai") {
+                path += "/v1"
             }
+            path += models ? "/models" : "/chat/completions"
         case .gemini:
-            if !path.hasSuffix(":generateContent") {
-                let model = config.model.hasPrefix("models/") ? String(config.model.dropFirst(7)) : config.model
+            if let range = path.range(of: "/models/", options: .backwards) {
+                path = String(path[..<range.lowerBound])
+            } else if path.hasSuffix("/models") {
+                path.removeLast("/models".count)
+            } else if path.hasSuffix(":generateContent") {
+                path.removeLast(":generateContent".count)
+            }
+            path += "/models"
+            if !models {
+                let model = geminiModelId(profile.model)
                 let allowed = CharacterSet.alphanumerics.union(CharacterSet(charactersIn: "-._~"))
                 guard !model.isEmpty, let encoded = model.addingPercentEncoding(withAllowedCharacters: allowed) else {
                     throw ServiceError("Gemini 模型名称无效。")
                 }
-                path += "/models/\(encoded):generateContent"
+                path += "/\(encoded):generateContent"
             }
         }
         components.percentEncodedPath = path
@@ -215,23 +386,23 @@ final class AIChatService {
     }
 
     private func completion(
-        _ config: Config, key: String, systemPrompt: String, messages: [[String: String]], test: Bool
+        _ config: Profile, key: String, systemPrompt: String, messages: [[String: String]], test: Bool
     ) async throws -> String {
         var request = URLRequest(url: try endpoint(config), timeoutInterval: 45)
         request.httpMethod = "POST"
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
 
+        authorize(&request, provider: config.provider, key: key)
+
         var body: [String: Any]
         switch config.provider {
         case .openai:
-            request.setValue("Bearer \(key)", forHTTPHeaderField: "Authorization")
             body = [
                 "model": config.model, "temperature": 0.4,
                 "messages": [["role": "system", "content": systemPrompt]] + messages
             ]
             if test { body["max_tokens"] = 8 }
         case .gemini:
-            request.setValue(key, forHTTPHeaderField: "x-goog-api-key")
             var generation: [String: Any] = ["temperature": 0.4]
             if test {
                 generation["maxOutputTokens"] = 8
@@ -249,6 +420,37 @@ final class AIChatService {
         }
         request.httpBody = try JSONSerialization.data(withJSONObject: body)
 
+        let json = try await responseObject(for: request, key: key)
+        let text: String?
+        switch config.provider {
+        case .openai:
+            let choices = json?["choices"] as? [[String: Any]]
+            let message = choices?.first?["message"] as? [String: Any]
+            text = (message?["content"] as? String) ?? joinedText(message?["content"])
+        case .gemini:
+            let candidates = json?["candidates"] as? [[String: Any]]
+            let content = candidates?.first?["content"] as? [String: Any]
+            let parts = content?["parts"] as? [[String: Any]]
+            text = joinedText(parts?.filter { $0["thought"] as? Bool != true })
+        }
+        if let text = nonEmpty(text) { return text }
+        if test, config.provider == .gemini,
+           let candidates = json?["candidates"] as? [[String: Any]],
+           candidates.first?["finishReason"] as? String == "MAX_TOKENS" {
+            // A thinking model can spend the entire ping budget before emitting text.
+            return ""
+        }
+        throw ServiceError("AI 服务未返回可用的回复，请检查模型设置或重试。")
+    }
+
+    private func authorize(_ request: inout URLRequest, provider: Provider, key: String) {
+        switch provider {
+        case .openai: request.setValue("Bearer \(key)", forHTTPHeaderField: "Authorization")
+        case .gemini: request.setValue(key, forHTTPHeaderField: "x-goog-api-key")
+        }
+    }
+
+    private func responseObject(for request: URLRequest, key: String) async throws -> [String: Any]? {
         let data: Data
         let response: URLResponse
         do {
@@ -275,26 +477,7 @@ final class AIChatService {
             throw httpError(http.statusCode, json: json, key: key)
         }
 
-        let text: String?
-        switch config.provider {
-        case .openai:
-            let choices = json?["choices"] as? [[String: Any]]
-            let message = choices?.first?["message"] as? [String: Any]
-            text = (message?["content"] as? String) ?? joinedText(message?["content"])
-        case .gemini:
-            let candidates = json?["candidates"] as? [[String: Any]]
-            let content = candidates?.first?["content"] as? [String: Any]
-            let parts = content?["parts"] as? [[String: Any]]
-            text = joinedText(parts?.filter { $0["thought"] as? Bool != true })
-        }
-        if let text = nonEmpty(text) { return text }
-        if test, config.provider == .gemini,
-           let candidates = json?["candidates"] as? [[String: Any]],
-           candidates.first?["finishReason"] as? String == "MAX_TOKENS" {
-            // A thinking model can spend the entire ping budget before emitting text.
-            return ""
-        }
-        throw ServiceError("AI 服务未返回可用的回复，请检查模型设置或重试。")
+        return json
     }
 
     private func joinedText(_ value: Any?) -> String? {
@@ -398,11 +581,24 @@ final class AIChatService {
         return text
     }
 
+    private func geminiModelId(_ name: String) -> String {
+        name.hasPrefix("models/") ? String(name.dropFirst("models/".count)) : name
+    }
+
+    private func uniqueModels(_ values: [String]) -> [String] {
+        var seen: Set<String> = []
+        return values.compactMap { nonEmpty($0) }.filter { seen.insert($0).inserted }
+    }
+
     private func redact(_ value: String, key: String) -> String {
-        var result = value.replacingOccurrences(of: key, with: "••••")
-        if let encoded = key.addingPercentEncoding(withAllowedCharacters: .alphanumerics), encoded != key {
-            result = result.replacingOccurrences(of: encoded, with: "••••", options: .caseInsensitive)
+        guard !key.isEmpty else { return value }
+        var result = value
+        let unreserved = CharacterSet.alphanumerics.union(CharacterSet(charactersIn: "-._~"))
+        for allowed in [CharacterSet.alphanumerics, unreserved] {
+            if let encoded = key.addingPercentEncoding(withAllowedCharacters: allowed), encoded != key {
+                result = result.replacingOccurrences(of: encoded, with: "••••", options: .caseInsensitive)
+            }
         }
-        return result
+        return result.replacingOccurrences(of: key, with: "••••")
     }
 }

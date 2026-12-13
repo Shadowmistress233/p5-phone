@@ -1,4 +1,4 @@
-# P5 Phone — Native Swift ↔ WebView Bridge Contract (V3)
+# P5 Phone — Native Swift ↔ WebView Bridge Contract (V4)
 
 ## 1. Local Asset Serving (Zero CORS, Zero Local Server)
 - Native iOS shell registers a `WKURLSchemeHandler` for scheme `p5app`.
@@ -26,10 +26,13 @@ Every message is a JSON object `{ type: string, ... }`:
 | `notifications.requestAndSchedule` | `{ items: [{ id, title, body, hour, minute, repeats? }] }` | Requests `UNUserNotificationCenter` alert/sound/badge authorization, clears old `p5-slot-*` pending requests, schedules the provided local notifications (in `Asia/Shanghai`), replies `notificationsScheduled`. |
 | `notifications.clear` | `{}` | Removes all pending `p5-slot-*` notifications and replies `notificationsStatus`. |
 | `state.sync` | `{ dateKey, currentSlotId, quests, locations }` | Persists lightweight JSON snapshot to `UserDefaults.standard` (`p5_phone_native_mirror_v1`). |
-| `ai.config.get` | `{}` | Replies with `aiConfig` (`provider`, `baseUrl`, `model`, `hasApiKey`, `apiKeyMasked` — never returns plaintext key). |
-| `ai.config.save` | `{ provider: "openai" \| "gemini", baseUrl?, model?, apiKey?, clearApiKey? }` | Saves `provider`/`baseUrl`/`model` to `UserDefaults` and stores `apiKey` securely in iOS Keychain (keeps existing key if `apiKey` omitted/empty unless `clearApiKey: true`). Replies with `aiConfigSaved`. |
-| `ai.test` | `{ requestId: string }` | Sends a lightweight ping completion to the configured provider via `URLSession` (zero CORS), replies with `aiTestResult`. |
-| `ai.chat` | `{ requestId: string, systemPrompt: string, messages: [{ role: "user" \| "assistant", content: string }] }` | Calls OpenAI-compatible `/chat/completions` or Google Gemini `generateContent` via `URLSession`, parses structured JSON `{ reply, proposals }` with graceful plain-text fallback, and replies with `aiChatResult`. |
+| `ai.config.get` | `{}` | Replies with `aiConfig`: `{ activeProfileId, profiles: [{ id, name, provider, baseUrl, model, cachedModels, hasApiKey, apiKeyMasked }] }` (never returns plaintext keys). Migrates legacy single config automatically. |
+| `ai.config.save` | `{ id?, name?, provider: "openai" \| "gemini", baseUrl?, model?, cachedModels?, apiKey?, clearApiKey?, activate?: boolean }` | Creates or updates a profile in `UserDefaults`, saves its `apiKey` in iOS Keychain under per-profile account `api_key_<id>`, optionally activates it, and replies with `aiConfigSaved`. |
+| `ai.config.select` | `{ id: string }` | Switches `activeProfileId` to `id` and replies with `aiConfig`. |
+| `ai.config.delete` | `{ id: string }` | Deletes profile `id` (and removes its Keychain key; ensures at least 1 profile remains), replies with `aiConfigSaved`. |
+| `ai.models.fetch` | `{ requestId: string, profileId?: string }` | Calls OpenAI-compatible `GET /v1/models` or Gemini `GET /models` via `URLSession` (zero CORS), caches the returned model IDs on that profile, and replies with `aiModelsResult`. |
+| `ai.test` | `{ requestId: string, profileId?: string }` | Sends a lightweight ping completion to the active (or specified) profile via `URLSession`, replies with `aiTestResult`. |
+| `ai.chat` | `{ requestId: string, systemPrompt: string, messages: [{ role: "user" \| "assistant", content: string }] }` | Calls active profile's OpenAI-compatible `/chat/completions` or Gemini `generateContent` via `URLSession`, parses `{ reply, proposals }` with plain-text fallback, and replies with `aiChatResult`. |
 | `openUrl` | `{ url: string }` | Opens external URL via `UIApplication.shared.open`. |
 
 ## 3. Swift → JS Events (`window.__P5_NATIVE__.onNativeMessage(payload)`)
@@ -45,8 +48,9 @@ Every message is a JSON object `{ type: string, ... }`:
 | `reminderCreated` | `{ ok, title?, error? }` | Toast confirmation. |
 | `notificationsStatus` | `{ status, scheduledCount? }` | Updates notification toggle button state. |
 | `notificationsScheduled` | `{ ok, status, count, error? }` | Toast confirmation of scheduled slot reminders. |
-| `aiConfig` | `{ provider, baseUrl, model, hasApiKey, apiKeyMasked }` | Updates SNS API settings UI without exposing plaintext API keys. |
-| `aiConfigSaved` | `{ ok, config, error? }` | Confirms saved API provider/relay configuration. |
+| `aiConfig` | `{ activeProfileId, profiles: [...] }` | Updates SNS multi-profile settings UI without exposing plaintext API keys. |
+| `aiConfigSaved` | `{ ok, activeProfileId, profiles: [...], savedId?, error? }` | Confirms saved/deleted profile state. |
+| `aiModelsResult` | `{ requestId, profileId, ok, models?: [string], error? }` | Populates dynamically discovered model selector in SNS settings. |
 | `aiTestResult` | `{ requestId, ok, latencyMs?, model?, error? }` | Displays connection test latency or error in SNS settings. |
 | `aiChatResult` | `{ requestId, ok, reply?, proposals?, error? }` | Renders AI strategist bubble and selectively acceptable action proposals in SNS. |
 | `action` | `{ action: "openMap" \| "addTask" \| "stepQuest" \| "openToday", ... }` | Executes Shortcut / URL / notification tap action immediately. |

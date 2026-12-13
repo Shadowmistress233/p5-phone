@@ -102,8 +102,20 @@ export function saveNativeAIConfig(config) {
   post("ai.config.save", config);
 }
 
-export function testNativeAIConnection(requestId) {
-  post("ai.test", { requestId });
+export function selectNativeAIProfile(id) {
+  post("ai.config.select", { id });
+}
+
+export function deleteNativeAIProfile(id) {
+  post("ai.config.delete", { id });
+}
+
+export function fetchNativeAIModels(requestId, profileId) {
+  post("ai.models.fetch", { requestId, ...(profileId ? { profileId } : {}) });
+}
+
+export function testNativeAIConnection(requestId, profileId) {
+  post("ai.test", { requestId, ...(profileId ? { profileId } : {}) });
 }
 
 export function sendNativeAIChat(payload) {

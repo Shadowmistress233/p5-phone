@@ -2,62 +2,128 @@ import {
   isNativeIOS,
   requestAIConfig,
   saveNativeAIConfig,
+  selectNativeAIProfile,
+  deleteNativeAIProfile,
+  fetchNativeAIModels,
   testNativeAIConnection,
   sendNativeAIChat,
   onNativeEvent
 } from "./native-bridge.js";
 
-const SNS_HISTORY_KEY = "p5-phone-sns-history-v2";
-const WEB_AI_CONFIG_KEY = "p5-phone-ai-web-v1";
+const SNS_THREADS_KEY = "p5-phone-sns-threads-v1";
+const LEGACY_SNS_HISTORY_KEY = "p5-phone-sns-history-v2";
+const WEB_AI_PROFILES_KEY = "p5-phone-ai-profiles-web-v2";
+const LEGACY_WEB_AI_CONFIG_KEY = "p5-phone-ai-web-v1";
 
-export const MODEL_QUICK_PRESETS = {
-  openai: ["claude-sonnet-5-5", "claude-opus-5-5", "claude-haiku-5-5"],
-  gemini: ["gemini-2.5-flash", "gemini-2.5-pro"]
-};
+export const MAX_CONTEXT_MESSAGES = 10;
+export const MAX_CONTEXT_CHARS = 4000;
+const MAX_THREADS = 12;
+const MAX_MESSAGES_PER_THREAD = 60;
 
-export const DEFAULT_PROVIDER_PRESETS = {
-  openai: {
-    provider: "openai",
-    baseUrl: "https://api.openai.com/v1",
-    model: "claude-sonnet-5-5"
-  },
-  gemini: {
-    provider: "gemini",
-    baseUrl: "https://generativelanguage.googleapis.com/v1beta",
-    model: "gemini-2.5-flash"
-  }
+export const DEFAULT_PROVIDER_URLS = {
+  openai: "https://api.openai.com/v1",
+  gemini: "https://generativelanguage.googleapis.com/v1beta"
 };
 
 const VALID_SLOTS = new Set(["morning", "lunch", "afternoon", "evening"]);
 const VALID_STATS = new Set(["study", "engineering", "fitness", "explore", "life"]);
 
-export function loadSnsHistory() {
-  try {
-    const raw = localStorage.getItem(SNS_HISTORY_KEY);
-    if (!raw) return [];
-    const parsed = JSON.parse(raw);
-    return Array.isArray(parsed) ? parsed.slice(-36) : [];
-  } catch {
-    return [];
-  }
+/* ==========================================================================
+   CONVERSATION THREADS & SLIDING-WINDOW CONTEXT GUARD
+   ========================================================================== */
+export function createEmptyThread(dateKey = "") {
+  return {
+    id: `th-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 5)}`,
+    title: "新对话",
+    dateKey: dateKey || "",
+    updatedAt: Date.now(),
+    messages: []
+  };
 }
 
-export function saveSnsHistory(messages) {
+export function deriveThreadTitle(messages) {
+  const firstUser = (messages || []).find((m) => m.role === "user" && String(m.content || "").trim());
+  if (!firstUser) return "新对话";
+  const clean = String(firstUser.content).replace(/\s+/g, " ").trim();
+  return clean.length > 16 ? `${clean.slice(0, 16)}…` : clean;
+}
+
+export function loadSnsThreads(todayDateKey = "") {
   try {
-    localStorage.setItem(SNS_HISTORY_KEY, JSON.stringify((messages || []).slice(-36)));
+    const raw = localStorage.getItem(SNS_THREADS_KEY);
+    if (raw) {
+      const parsed = JSON.parse(raw);
+      if (parsed && Array.isArray(parsed.threads) && parsed.threads.length > 0) {
+        const activeId = parsed.threads.some((t) => t.id === parsed.activeThreadId)
+          ? parsed.activeThreadId
+          : parsed.threads[0].id;
+        return { activeThreadId: activeId, threads: parsed.threads.slice(0, MAX_THREADS) };
+      }
+    }
+    // Migrate legacy single thread if present
+    const legacyRaw = localStorage.getItem(LEGACY_SNS_HISTORY_KEY);
+    if (legacyRaw) {
+      const legacyMsgs = JSON.parse(legacyRaw);
+      if (Array.isArray(legacyMsgs) && legacyMsgs.length > 0) {
+        const migrated = {
+          id: "th-migrated",
+          title: deriveThreadTitle(legacyMsgs),
+          dateKey: todayDateKey || "",
+          updatedAt: Date.now(),
+          messages: legacyMsgs.slice(-MAX_MESSAGES_PER_THREAD)
+        };
+        const store = { activeThreadId: migrated.id, threads: [migrated] };
+        saveSnsThreads(store);
+        return store;
+      }
+    }
+  } catch {
+    // Fallback below
+  }
+  const initial = createEmptyThread(todayDateKey);
+  return { activeThreadId: initial.id, threads: [initial] };
+}
+
+export function saveSnsThreads(store) {
+  try {
+    const trimmed = {
+      activeThreadId: store.activeThreadId,
+      threads: (store.threads || []).slice(0, MAX_THREADS).map((t) => ({
+        ...t,
+        messages: (t.messages || []).slice(-MAX_MESSAGES_PER_THREAD)
+      }))
+    };
+    localStorage.setItem(SNS_THREADS_KEY, JSON.stringify(trimmed));
   } catch {
     // Ignore storage quota errors
   }
 }
 
-export function clearSnsHistory() {
-  try {
-    localStorage.removeItem(SNS_HISTORY_KEY);
-  } catch {
-    // Ignore
+export function buildBoundedContextMessages(messages) {
+  const valid = (messages || []).filter((m) => !m.isError && (m.role === "user" || m.role === "assistant"));
+  const selected = [];
+  let charCount = 0;
+
+  for (let i = valid.length - 1; i >= 0 && selected.length < MAX_CONTEXT_MESSAGES; i--) {
+    const content = String(valid[i].content || "").trim();
+    if (!content) continue;
+    if (selected.length > 0 && charCount + content.length > MAX_CONTEXT_CHARS) break;
+    selected.unshift({ role: valid[i].role, content });
+    charCount += content.length;
   }
+
+  return {
+    messages: selected,
+    totalValid: valid.length,
+    sentCount: selected.length,
+    charCount,
+    truncated: valid.length > selected.length
+  };
 }
 
+/* ==========================================================================
+   MULTI-PROFILE STORAGE (WEB FALLBACK) & URL NORMALIZATION
+   ========================================================================== */
 function maskKey(key) {
   const clean = String(key || "").trim();
   if (!clean) return "";
@@ -65,72 +131,205 @@ function maskKey(key) {
   return "••••";
 }
 
-function loadWebRawConfig() {
+function inferProfileName(baseUrl, provider, fallbackIndex = 1) {
   try {
-    const raw = localStorage.getItem(WEB_AI_CONFIG_KEY);
-    if (!raw) return { ...DEFAULT_PROVIDER_PRESETS.openai, apiKey: "" };
-    const parsed = JSON.parse(raw);
-    const provider = parsed?.provider === "gemini" ? "gemini" : "openai";
-    const preset = DEFAULT_PROVIDER_PRESETS[provider];
-    return {
-      provider,
-      baseUrl: String(parsed?.baseUrl || preset.baseUrl).trim(),
-      model: String(parsed?.model || preset.model).trim(),
-      apiKey: String(parsed?.apiKey || "").trim()
-    };
+    if (baseUrl) {
+      const u = new URL(baseUrl);
+      if (u.hostname) return u.hostname.replace(/^www\./i, "");
+    }
   } catch {
-    return { ...DEFAULT_PROVIDER_PRESETS.openai, apiKey: "" };
+    // Ignore invalid URL
   }
+  return provider === "gemini" ? "Gemini" : `接口 ${fallbackIndex}`;
 }
 
-export function getWebPublicConfig() {
-  const cfg = loadWebRawConfig();
+function createDefaultWebStore() {
   return {
-    provider: cfg.provider,
-    baseUrl: cfg.baseUrl,
-    model: cfg.model,
-    hasApiKey: Boolean(cfg.apiKey),
-    apiKeyMasked: maskKey(cfg.apiKey)
+    activeProfileId: "default",
+    profiles: [
+      {
+        id: "default",
+        name: "默认接口",
+        provider: "openai",
+        baseUrl: "",
+        model: "",
+        cachedModels: [],
+        apiKey: ""
+      }
+    ]
   };
 }
 
-export function saveWebConfig(input) {
-  const prev = loadWebRawConfig();
-  const provider = input?.provider === "gemini" ? "gemini" : "openai";
-  const preset = DEFAULT_PROVIDER_PRESETS[provider];
-  const baseUrl = String(input?.baseUrl ?? "").trim() || preset.baseUrl;
-  const model = String(input?.model ?? "").trim() || preset.model;
+function loadWebRawStore() {
+  try {
+    const raw = localStorage.getItem(WEB_AI_PROFILES_KEY);
+    if (raw) {
+      const parsed = JSON.parse(raw);
+      if (parsed && Array.isArray(parsed.profiles) && parsed.profiles.length > 0) {
+        const activeId = parsed.profiles.some((p) => p.id === parsed.activeProfileId)
+          ? parsed.activeProfileId
+          : parsed.profiles[0].id;
+        return {
+          activeProfileId: activeId,
+          profiles: parsed.profiles.map((p, idx) => ({
+            id: String(p.id || `p-${idx}`),
+            name: String(p.name || inferProfileName(p.baseUrl, p.provider, idx + 1)),
+            provider: p.provider === "gemini" ? "gemini" : "openai",
+            baseUrl: String(p.baseUrl || "").trim(),
+            model: String(p.model || "").trim(),
+            cachedModels: Array.isArray(p.cachedModels) ? p.cachedModels.map(String).filter(Boolean) : [],
+            apiKey: String(p.apiKey || "").trim()
+          }))
+        };
+      }
+    }
 
-  if (baseUrl && !/^https?:\/\//i.test(baseUrl)) {
-    return { ok: false, config: getWebPublicConfig(), error: "接口地址必须以 https:// 或 http:// 开头" };
+    // Migrate legacy v1 web config
+    const legacy = localStorage.getItem(LEGACY_WEB_AI_CONFIG_KEY);
+    if (legacy) {
+      const p = JSON.parse(legacy);
+      const provider = p?.provider === "gemini" ? "gemini" : "openai";
+      const baseUrl = String(p?.baseUrl || "").trim();
+      const migrated = {
+        activeProfileId: "default",
+        profiles: [
+          {
+            id: "default",
+            name: inferProfileName(baseUrl, provider, 1),
+            provider,
+            baseUrl,
+            model: String(p?.model || "").trim(),
+            cachedModels: [],
+            apiKey: String(p?.apiKey || "").trim()
+          }
+        ]
+      };
+      localStorage.setItem(WEB_AI_PROFILES_KEY, JSON.stringify(migrated));
+      return migrated;
+    }
+  } catch {
+    // Fallback below
+  }
+  return createDefaultWebStore();
+}
+
+function toPublicStore(rawStore) {
+  return {
+    activeProfileId: rawStore.activeProfileId,
+    profiles: rawStore.profiles.map((p) => ({
+      id: p.id,
+      name: p.name,
+      provider: p.provider,
+      baseUrl: p.baseUrl,
+      model: p.model,
+      cachedModels: Array.isArray(p.cachedModels) ? p.cachedModels : [],
+      hasApiKey: Boolean(p.apiKey),
+      apiKeyMasked: maskKey(p.apiKey)
+    }))
+  };
+}
+
+function saveWebRawStore(store) {
+  localStorage.setItem(WEB_AI_PROFILES_KEY, JSON.stringify(store));
+}
+
+function saveWebProfile(input) {
+  const store = loadWebRawStore();
+  const provider = input?.provider === "gemini" ? "gemini" : "openai";
+  const rawUrl = String(input?.baseUrl ?? "").trim();
+  const baseUrl = rawUrl || DEFAULT_PROVIDER_URLS[provider];
+
+  if (!/^https?:\/\//i.test(baseUrl)) {
+    return { ok: false, ...toPublicStore(store), error: "地址须以 https:// 或 http:// 开头" };
   }
 
-  let apiKey = prev.apiKey;
+  const incomingId = String(input?.id || "").trim();
+  const existingIdx = incomingId ? store.profiles.findIndex((p) => p.id === incomingId) : -1;
+  const prev = existingIdx >= 0 ? store.profiles[existingIdx] : null;
+
+  const id = prev ? prev.id : (incomingId || `pf-${Date.now().toString(36)}`);
+  const name = String(input?.name ?? "").trim() || inferProfileName(baseUrl, provider, store.profiles.length + 1);
+  const model = String(input?.model ?? (prev?.model || "")).trim();
+  const cachedModels = Array.isArray(input?.cachedModels)
+    ? [...new Set(input.cachedModels.map((m) => String(m).trim()).filter(Boolean))].slice(0, 300)
+    : (prev?.cachedModels || []);
+
+  let apiKey = prev?.apiKey || "";
   if (input?.clearApiKey) {
     apiKey = "";
   } else if (typeof input?.apiKey === "string" && input.apiKey.trim()) {
     apiKey = input.apiKey.trim();
   }
 
-  const next = { provider, baseUrl, model, apiKey };
-  localStorage.setItem(WEB_AI_CONFIG_KEY, JSON.stringify(next));
-  return { ok: true, config: getWebPublicConfig() };
+  const nextProfile = { id, name, provider, baseUrl, model, cachedModels, apiKey };
+  if (existingIdx >= 0) {
+    store.profiles[existingIdx] = nextProfile;
+  } else {
+    store.profiles.push(nextProfile);
+  }
+  if (input?.activate !== false) {
+    store.activeProfileId = id;
+  }
+  saveWebRawStore(store);
+  return { ok: true, savedId: id, ...toPublicStore(store) };
 }
 
-function normalizeOpenAIUrl(baseUrl) {
-  const clean = String(baseUrl || DEFAULT_PROVIDER_PRESETS.openai.baseUrl).trim().replace(/\/+$/, "");
+function selectWebProfile(id) {
+  const store = loadWebRawStore();
+  if (store.profiles.some((p) => p.id === id)) {
+    store.activeProfileId = id;
+    saveWebRawStore(store);
+  }
+  return toPublicStore(store);
+}
+
+function deleteWebProfile(id) {
+  const store = loadWebRawStore();
+  store.profiles = store.profiles.filter((p) => p.id !== id);
+  if (store.profiles.length === 0) {
+    const fresh = createDefaultWebStore();
+    saveWebRawStore(fresh);
+    return { ok: true, ...toPublicStore(fresh) };
+  }
+  if (!store.profiles.some((p) => p.id === store.activeProfileId)) {
+    store.activeProfileId = store.profiles[0].id;
+  }
+  saveWebRawStore(store);
+  return { ok: true, ...toPublicStore(store) };
+}
+
+function normalizeOpenAIChatUrl(baseUrl) {
+  const clean = String(baseUrl || DEFAULT_PROVIDER_URLS.openai).trim().replace(/\/+$/, "");
   if (/\/chat\/completions$/i.test(clean)) return clean;
   if (/\/v1(?:beta\/openai)?$/i.test(clean)) return `${clean}/chat/completions`;
   return `${clean}/v1/chat/completions`;
 }
 
-function normalizeGeminiUrl(baseUrl, model) {
-  const clean = String(baseUrl || DEFAULT_PROVIDER_PRESETS.gemini.baseUrl).trim().replace(/\/+$/, "");
+function normalizeOpenAIModelsUrl(baseUrl) {
+  const clean = String(baseUrl || DEFAULT_PROVIDER_URLS.openai).trim().replace(/\/+$/, "");
+  if (/\/chat\/completions$/i.test(clean)) return clean.replace(/\/chat\/completions$/i, "/models");
+  if (/\/models$/i.test(clean)) return clean;
+  if (/\/v1(?:beta\/openai)?$/i.test(clean)) return `${clean}/models`;
+  return `${clean}/v1/models`;
+}
+
+function normalizeGeminiChatUrl(baseUrl, model) {
+  const clean = String(baseUrl || DEFAULT_PROVIDER_URLS.gemini).trim().replace(/\/+$/, "");
   if (/:generateContent$/i.test(clean)) return clean;
-  const safeModel = encodeURIComponent(String(model || DEFAULT_PROVIDER_PRESETS.gemini.model).trim());
+  const safeModel = encodeURIComponent(String(model || "").trim());
   return `${clean}/models/${safeModel}:generateContent`;
 }
 
+function normalizeGeminiModelsUrl(baseUrl) {
+  const clean = String(baseUrl || DEFAULT_PROVIDER_URLS.gemini).trim().replace(/\/+$/, "");
+  if (/\/models$/i.test(clean)) return clean;
+  const stripped = clean.replace(/\/models\/[^/]+(?::generateContent)?$/i, "");
+  return `${stripped}/models`;
+}
+
+/* ==========================================================================
+   RESPONSE PARSING & WEB FETCH
+   ========================================================================== */
 function extractBalancedJson(text) {
   const str = String(text || "");
   const start = str.indexOf("{");
@@ -233,10 +432,73 @@ function friendlyWebFetchError(err, status, bodyText) {
   return "网页端可能被浏览器 CORS 拦截；装到 iPhone 原生 App 里可直接连通。";
 }
 
-async function callWebAI({ systemPrompt, messages, maxTokens }) {
-  const cfg = loadWebRawConfig();
-  if (!cfg.apiKey) {
+function getWebProfileById(store, profileId) {
+  const id = profileId || store.activeProfileId;
+  return store.profiles.find((p) => p.id === id) || store.profiles[0];
+}
+
+async function fetchWebModels(profileId) {
+  const store = loadWebRawStore();
+  const cfg = getWebProfileById(store, profileId);
+  if (!cfg?.apiKey) {
+    return { ok: false, profileId: cfg?.id || "", models: [], error: "请先填写并保存 API Key。" };
+  }
+
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 30000);
+  try {
+    let models = [];
+    if (cfg.provider === "gemini") {
+      const url = normalizeGeminiModelsUrl(cfg.baseUrl);
+      const res = await fetch(url, {
+        method: "GET",
+        headers: { "x-goog-api-key": cfg.apiKey },
+        signal: controller.signal
+      });
+      const text = await res.text();
+      if (!res.ok) return { ok: false, profileId: cfg.id, models: [], error: friendlyWebFetchError(null, res.status, text) };
+      const json = JSON.parse(text);
+      const raw = Array.isArray(json?.models) ? json.models : [];
+      models = raw
+        .filter((m) => !Array.isArray(m?.supportedGenerationMethods) || m.supportedGenerationMethods.includes("generateContent"))
+        .map((m) => String(m?.name || "").replace(/^models\//, "").trim())
+        .filter(Boolean);
+    } else {
+      const url = normalizeOpenAIModelsUrl(cfg.baseUrl);
+      const res = await fetch(url, {
+        method: "GET",
+        headers: { Authorization: `Bearer ${cfg.apiKey}` },
+        signal: controller.signal
+      });
+      const text = await res.text();
+      if (!res.ok) return { ok: false, profileId: cfg.id, models: [], error: friendlyWebFetchError(null, res.status, text) };
+      const json = JSON.parse(text);
+      const raw = Array.isArray(json?.data) ? json.data : [];
+      models = raw.map((m) => String(m?.id || "").trim()).filter(Boolean);
+    }
+
+    models = [...new Set(models)].sort((a, b) => a.localeCompare(b));
+    cfg.cachedModels = models.slice(0, 300);
+    if (!cfg.model && models.length > 0) {
+      cfg.model = models[0];
+    }
+    saveWebRawStore(store);
+    return { ok: true, profileId: cfg.id, models, store: toPublicStore(store) };
+  } catch (err) {
+    return { ok: false, profileId: cfg.id, models: [], error: friendlyWebFetchError(err) };
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+async function callWebAI({ profileId, systemPrompt, messages, maxTokens }) {
+  const store = loadWebRawStore();
+  const cfg = getWebProfileById(store, profileId);
+  if (!cfg?.apiKey) {
     return { ok: false, error: "还没填 Key，点右上角 Navi 填一下。" };
+  }
+  if (!cfg.model) {
+    return { ok: false, error: "还没选模型，点右上角 Navi 先点「检测模型」。" };
   }
 
   const controller = new AbortController();
@@ -245,7 +507,7 @@ async function callWebAI({ systemPrompt, messages, maxTokens }) {
 
   try {
     if (cfg.provider === "gemini") {
-      const url = normalizeGeminiUrl(cfg.baseUrl, cfg.model);
+      const url = normalizeGeminiChatUrl(cfg.baseUrl, cfg.model);
       const body = {
         contents: messages.map((m) => ({
           role: m.role === "assistant" ? "model" : "user",
@@ -282,7 +544,7 @@ async function callWebAI({ systemPrompt, messages, maxTokens }) {
       };
     }
 
-    const url = normalizeOpenAIUrl(cfg.baseUrl);
+    const url = normalizeOpenAIChatUrl(cfg.baseUrl);
     const apiMessages = [];
     if (systemPrompt) apiMessages.push({ role: "system", content: systemPrompt });
     for (const m of messages) {
@@ -419,31 +681,52 @@ export function buildLocalDemoResponse(userText, snapshot) {
   return { reply, proposals };
 }
 
-export function createAIClient({ onConfigUpdate }) {
+function normalizeStorePayload(payload) {
+  if (!payload || !Array.isArray(payload.profiles)) return null;
+  const profiles = payload.profiles.map((p, idx) => ({
+    id: String(p.id || `pf-${idx}`),
+    name: String(p.name || `接口 ${idx + 1}`),
+    provider: p.provider === "gemini" ? "gemini" : "openai",
+    baseUrl: String(p.baseUrl || ""),
+    model: String(p.model || ""),
+    cachedModels: Array.isArray(p.cachedModels) ? p.cachedModels.map(String).filter(Boolean) : [],
+    hasApiKey: Boolean(p.hasApiKey),
+    apiKeyMasked: String(p.apiKeyMasked || "")
+  }));
+  if (profiles.length === 0) return null;
+  const activeProfileId = profiles.some((p) => p.id === payload.activeProfileId)
+    ? payload.activeProfileId
+    : profiles[0].id;
+  return { activeProfileId, profiles };
+}
+
+export function createAIClient({ onStoreUpdate }) {
+  const pendingModels = new Map();
   const pendingTests = new Map();
   const pendingChats = new Map();
   let saveResolvers = [];
 
   if (isNativeIOS()) {
     onNativeEvent("aiConfig", (payload) => {
-      if (payload && typeof onConfigUpdate === "function") {
-        onConfigUpdate({
-          provider: payload.provider === "gemini" ? "gemini" : "openai",
-          baseUrl: String(payload.baseUrl || ""),
-          model: String(payload.model || ""),
-          hasApiKey: Boolean(payload.hasApiKey),
-          apiKeyMasked: String(payload.apiKeyMasked || "")
-        });
-      }
+      const normalized = normalizeStorePayload(payload);
+      if (normalized && typeof onStoreUpdate === "function") onStoreUpdate(normalized);
     });
 
     onNativeEvent("aiConfigSaved", (payload) => {
-      if (payload?.config && typeof onConfigUpdate === "function") {
-        onConfigUpdate(payload.config);
-      }
+      const normalized = normalizeStorePayload(payload);
+      if (normalized && typeof onStoreUpdate === "function") onStoreUpdate(normalized);
       const resolvers = saveResolvers;
       saveResolvers = [];
       for (const resolve of resolvers) resolve(payload || { ok: false, error: "保存失败" });
+    });
+
+    onNativeEvent("aiModelsResult", (payload) => {
+      const reqId = payload?.requestId;
+      const resolve = reqId ? pendingModels.get(reqId) : null;
+      if (resolve) {
+        pendingModels.delete(reqId);
+        resolve(payload);
+      }
     });
 
     onNativeEvent("aiTestResult", (payload) => {
@@ -469,12 +752,12 @@ export function createAIClient({ onConfigUpdate }) {
     initConfig() {
       if (isNativeIOS()) {
         requestAIConfig();
-      } else if (typeof onConfigUpdate === "function") {
-        onConfigUpdate(getWebPublicConfig());
+      } else if (typeof onStoreUpdate === "function") {
+        onStoreUpdate(toPublicStore(loadWebRawStore()));
       }
     },
 
-    saveConfig(configInput) {
+    saveProfile(configInput) {
       if (isNativeIOS()) {
         return new Promise((resolve) => {
           saveResolvers.push(resolve);
@@ -488,19 +771,66 @@ export function createAIClient({ onConfigUpdate }) {
           }, 5000);
         });
       }
-      const result = saveWebConfig(configInput);
-      if (result.config && typeof onConfigUpdate === "function") {
-        onConfigUpdate(result.config);
-      }
-      return Promise.resolve(result);
+      const res = saveWebProfile(configInput);
+      const normalized = normalizeStorePayload(res);
+      if (normalized && typeof onStoreUpdate === "function") onStoreUpdate(normalized);
+      return Promise.resolve(res);
     },
 
-    async testConnection() {
+    selectProfile(id) {
+      if (isNativeIOS()) {
+        selectNativeAIProfile(id);
+        return;
+      }
+      const updated = selectWebProfile(id);
+      if (typeof onStoreUpdate === "function") onStoreUpdate(updated);
+    },
+
+    deleteProfile(id) {
+      if (isNativeIOS()) {
+        return new Promise((resolve) => {
+          saveResolvers.push(resolve);
+          deleteNativeAIProfile(id);
+          setTimeout(() => {
+            const idx = saveResolvers.indexOf(resolve);
+            if (idx !== -1) {
+              saveResolvers.splice(idx, 1);
+              resolve({ ok: false, error: "删除超时" });
+            }
+          }, 5000);
+        });
+      }
+      const res = deleteWebProfile(id);
+      const normalized = normalizeStorePayload(res);
+      if (normalized && typeof onStoreUpdate === "function") onStoreUpdate(normalized);
+      return Promise.resolve(res);
+    },
+
+    async fetchModels(profileId) {
+      const requestId = `m-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`;
+      if (isNativeIOS()) {
+        return new Promise((resolve) => {
+          pendingModels.set(requestId, resolve);
+          fetchNativeAIModels(requestId, profileId);
+          setTimeout(() => {
+            if (pendingModels.has(requestId)) {
+              pendingModels.delete(requestId);
+              resolve({ requestId, ok: false, models: [], error: "拉取模型超时（30秒）" });
+            }
+          }, 32000);
+        });
+      }
+      const res = await fetchWebModels(profileId);
+      if (res.store && typeof onStoreUpdate === "function") onStoreUpdate(res.store);
+      return { requestId, ok: res.ok, profileId: res.profileId, models: res.models || [], error: res.error };
+    },
+
+    async testConnection(profileId) {
       const requestId = `t-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`;
       if (isNativeIOS()) {
         return new Promise((resolve) => {
           pendingTests.set(requestId, resolve);
-          testNativeAIConnection(requestId);
+          testNativeAIConnection(requestId, profileId);
           setTimeout(() => {
             if (pendingTests.has(requestId)) {
               pendingTests.delete(requestId);
@@ -510,6 +840,7 @@ export function createAIClient({ onConfigUpdate }) {
         });
       }
       const res = await callWebAI({
+        profileId,
         systemPrompt: "Reply with OK only.",
         messages: [{ role: "user", content: "OK?" }],
         maxTokens: 10

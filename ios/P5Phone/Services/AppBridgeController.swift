@@ -191,20 +191,38 @@ final class AppBridgeController: ObservableObject {
         case "ai.config.get":
             send("aiConfig", aiChat.publicConfigPayload())
         case "ai.config.save":
-            var fields: [String: Any] = ["ok": true]
-            do {
-                try aiChat.saveConfig(payload)
-            } catch {
-                fields["ok"] = false
-                fields["error"] = error.localizedDescription
+            updateAIConfig { try aiChat.saveConfig(payload) }
+        case "ai.config.select":
+            guard let id = payload["id"] as? String else { return }
+            aiChat.selectProfile(id: id)
+            send("aiConfig", aiChat.publicConfigPayload())
+        case "ai.config.delete":
+            guard let id = payload["id"] as? String else { return }
+            updateAIConfig {
+                try aiChat.deleteProfile(id: id)
+                return nil
             }
-            fields["config"] = aiChat.publicConfigPayload()
-            send("aiConfigSaved", fields)
-        case "ai.test":
+        case "ai.models.fetch":
             guard let requestId = payload["requestId"] as? String else { return }
+            let profileId = payload["profileId"] as? String
             Task { [weak self, weak webView] in
                 guard let self else { return }
-                let result = await aiChat.testConnection()
+                let result = await aiChat.fetchModels(profileId: profileId)
+                guard let webView, self.webView === webView else { return }
+                var fields: [String: Any] = [
+                    "requestId": requestId, "profileId": result.profileId,
+                    "ok": result.ok, "models": result.models
+                ]
+                if let error = result.error { fields["error"] = error }
+                send("aiModelsResult", fields)
+                if result.ok { send("aiConfig", aiChat.publicConfigPayload()) }
+            }
+        case "ai.test":
+            guard let requestId = payload["requestId"] as? String else { return }
+            let profileId = payload["profileId"] as? String
+            Task { [weak self, weak webView] in
+                guard let self else { return }
+                let result = await aiChat.testConnection(profileId: profileId)
                 guard let webView, self.webView === webView else { return }
                 var fields: [String: Any] = [
                     "requestId": requestId, "ok": result.ok, "latencyMs": result.latencyMs, "model": result.model
@@ -250,6 +268,18 @@ final class AppBridgeController: ObservableObject {
         default:
             break
         }
+    }
+
+    private func updateAIConfig(_ update: () throws -> String?) {
+        var fields: [String: Any] = ["ok": true]
+        do {
+            if let savedId = try update() { fields["savedId"] = savedId }
+        } catch {
+            fields["ok"] = false
+            fields["error"] = error.localizedDescription
+        }
+        fields.merge(aiChat.publicConfigPayload()) { current, _ in current }
+        send("aiConfigSaved", fields)
     }
 
     private func sendCalendarStatus() {
