@@ -104,6 +104,51 @@ const WEATHER_CACHE_KEY = "p5-phone-weather-v1";
 let currentWeather = { kind: "sun", temp: null, label: "晴" };
 let mockWeatherOverride = null;
 
+const SNS_AVATAR_KEY = "p5-phone-navi-avatar-v1";
+let customNaviAvatar = (() => {
+  try {
+    return localStorage.getItem(SNS_AVATAR_KEY) || "";
+  } catch {
+    return "";
+  }
+})();
+
+function getNaviAvatarSrc() {
+  return customNaviAvatar || "./assets/navi-avatar.png";
+}
+
+function syncNaviAvatarImgs() {
+  const src = getNaviAvatarSrc();
+  document.querySelectorAll(".sns-top-avatar, .sns-avatar-img").forEach((img) => {
+    img.src = src;
+  });
+}
+
+function cropAvatarFileToDataUrl(file) {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onerror = reject;
+    reader.onload = () => {
+      const img = new Image();
+      img.onerror = reject;
+      img.onload = () => {
+        const size = 256;
+        const side = Math.min(img.width, img.height);
+        const sx = Math.floor((img.width - side) / 2);
+        const sy = Math.floor((img.height - side) / 2);
+        const canvas = document.createElement("canvas");
+        canvas.width = size;
+        canvas.height = size;
+        const ctx = canvas.getContext("2d");
+        ctx.drawImage(img, sx, sy, side, side, 0, 0, size, size);
+        resolve(canvas.toDataURL("image/jpeg", 0.88));
+      };
+      img.src = reader.result;
+    };
+    reader.readAsDataURL(file);
+  });
+}
+
 // P5 SNS Strategist AI state
 let snsMessages = loadSnsHistory();
 let snsConfig = {
@@ -2061,7 +2106,7 @@ function buildAiTurnElement({ lines, time, isError, isThinking, showAvatar = tru
     const avatarSlot = document.createElement("div");
     avatarSlot.className = "sns-avatar-slot";
     if (first && showAvatar) {
-      avatarSlot.innerHTML = `<img class="sns-avatar-img" src="./assets/navi-avatar.png" alt="Navi" />`;
+      avatarSlot.innerHTML = `<img class="sns-avatar-img" src="${escapeHtml(getNaviAvatarSrc())}" alt="Navi" />`;
     }
 
     const bubble = document.createElement("div");
@@ -2497,6 +2542,26 @@ function bindEvents() {
     renderSnsModelPresets(ev.target);
   });
 
+  document.getElementById("input-navi-avatar").addEventListener("change", async (ev) => {
+    const file = ev.target.files?.[0];
+    if (!file) return;
+    try {
+      const dataUrl = await cropAvatarFileToDataUrl(file);
+      customNaviAvatar = dataUrl;
+      localStorage.setItem(SNS_AVATAR_KEY, dataUrl);
+      syncNaviAvatarImgs();
+      snsConfigStatusText = "头像已更换。";
+      snsConfigStatusKind = "ok";
+      haptic("success");
+      renderSns();
+    } catch {
+      snsConfigStatusText = "图片读取失败，换一张试试。";
+      snsConfigStatusKind = "err";
+      renderSns();
+    }
+    ev.target.value = "";
+  });
+
   document.querySelectorAll(".sns-provider-tab").forEach((tab) => {
     tab.addEventListener("click", () => {
       const nextProvider = tab.dataset.provider === "gemini" ? "gemini" : "openai";
@@ -2805,6 +2870,7 @@ async function init() {
   ensureLocationActivities();
   window.addEventListener("hashchange", applyHashRoute);
   applyHashRoute();
+  syncNaviAvatarImgs();
   attachNativeBridge();
   aiClient.initConfig();
   refreshChangshaWeather();

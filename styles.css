@@ -1861,8 +1861,9 @@ a {
 
 .sns-config-actions {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
-  gap: 18px;
+  gap: 14px 16px;
   padding-top: 2px;
 }
 
