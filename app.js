@@ -4155,13 +4155,23 @@ async function init() {
     }
   });
   bindEvents();
-  const [schedRes, locRes, questsRes, catalogRes] = await Promise.all([
-    fetch("./data/schedule.json"),
+  const fetchScheduleJson = async () => {
+    try {
+      const localRes = await fetch("./data/schedule.local.json");
+      if (localRes.ok) return await localRes.json();
+    } catch {
+      // Fall back to public example schedule
+    }
+    const pubRes = await fetch("./data/schedule.json");
+    return await pubRes.json();
+  };
+  const [schedJson, locRes, questsRes, catalogRes] = await Promise.all([
+    fetchScheduleJson(),
     fetch("./data/locations.json"),
     fetch("./data/quests.json"),
     fetch("./data/landmarks-catalog.json")
   ]);
-  scheduleData = await schedRes.json();
+  scheduleData = schedJson;
   locationsData = await locRes.json();
   questsData = await questsRes.json();
   landmarksCatalog = await catalogRes.json();
