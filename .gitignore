@@ -1,5 +1,6 @@
 .DS_Store
 design/
+ci-screenshots/
 data/schedule.local.json
 ios/P5Phone.xcodeproj/xcuserdata/
 ios/P5Phone.xcodeproj/project.xcworkspace/xcuserdata/
