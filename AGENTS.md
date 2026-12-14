@@ -12,7 +12,11 @@
     -project ios/P5Phone.xcodeproj -scheme P5Phone -configuration Debug \
     -sdk iphonesimulator CODE_SIGNING_ALLOWED=NO -derivedDataPath /tmp/p5phone-dd build
   ```
-- **模型分工**：前端/文档/交互设计用 `agy`；重逻辑/Swift 用 `codex (gpt-6.2-sol)`；P5 拼贴插画用 `codex` 内置 `image_gen`；UI 审美把关用只读 `claude-sonnet-5-5-medium`。
+- **模型分工与审查机制**：
+  - **本机 Mac 环境**：前端/规划用 `agy`；重逻辑/Swift 用 `codex (gpt-6.2-sol)`；P5 插画用 `codex` 内置 `image_gen`；UI 审美把关用只读 `claude-sonnet-5-5-medium`。
+  - **云端沙盒环境（Codex Cloud / Jules / Codespaces）**：无本机多模型 CLI 与 Xcode，请**先运行 `node scripts/verify-ci.mjs`**，再按 `.agents/skills/self-review/SKILL.md` **开启一个独立只读子代理**（全新上下文、无作者滤镜）对照 `AGENTS.md` 与 `DESIGN.md` 做自审，修完所有 P0/P1 再提 PR；跳过 `xcodebuild` 真机构建步骤。
+- **内置仓库级 Skills（`.agents/skills/`）**：`self-review`（独立子代理自审）、`de-slop`（去 AI 味）、`prove-it`（证据验收）、`grill`（追问澄清）、`tidy`（清理瘦身）、`architect`（技术选型）。
+- **私有课表保护**：公开仓库的 `data/schedule.json` 仅为示例；个人真实课表放在 gitignored 的 `data/schedule.local.json`，切勿提交真实课表、服务器 IP 或 API Key。
 
 ## 踩坑与避雷清单（绝不再犯）
 

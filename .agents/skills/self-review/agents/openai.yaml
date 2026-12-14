@@ -1,0 +1,4 @@
+interface:
+  display_name: "Self Review Subagent"
+  short_description: "Spawn an independent read-only subagent to review changes against AGENTS.md and DESIGN.md before PR."
+  default_prompt: "Use $self-review to spawn an independent read-only subagent to audit my current git diff against AGENTS.md and DESIGN.md before opening a PR."
