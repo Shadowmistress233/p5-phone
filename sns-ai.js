@@ -7,6 +7,8 @@ import {
   fetchNativeAIModels,
   testNativeAIConnection,
   sendNativeAIChat,
+  sendNativeAIChatStream,
+  cancelNativeAIChat,
   onNativeEvent
 } from "./native-bridge.js";
 
@@ -17,7 +19,8 @@ const LEGACY_WEB_AI_CONFIG_KEY = "p5-phone-ai-web-v1";
 
 export const MAX_CONTEXT_MESSAGES = 30;
 export const MAX_CONTEXT_CHARS = 24000;
-const MAX_THREADS = 16;
+export const MAX_NAVI_MEMORIES = 30;
+const MAX_THREADS = 24;
 const MAX_MESSAGES_PER_THREAD = 100;
 
 export const DEFAULT_PROVIDER_URLS = {
@@ -388,14 +391,132 @@ export function normalizeProposals(rawList) {
   return out;
 }
 
-export function parseStructuredAssistantText(rawText) {
-  const trimmed = String(rawText || "").trim();
-  if (!trimmed) return { reply: "刚刚信号断了一下，再发一次？", proposals: [] };
+export function deriveThreadDigest(thread) {
+  const valid = (thread?.messages || []).filter((m) => !m.isError && String(m.content || "").trim());
+  if (valid.length === 0) return "";
+  const firstUser = valid.find((m) => m.role === "user");
+  const lastAssistant = [...valid].reverse().find((m) => m.role === "assistant");
+  const uText = String(firstUser?.content || thread?.title || "").replace(/\s+/g, " ").trim().slice(0, 36);
+  const aText = String(lastAssistant?.content || "").replace(/[#*`>\n]+/g, " ").replace(/\s+/g, " ").trim().slice(0, 56);
+  const datePart = thread?.dateKey ? `[${thread.dateKey}] ` : "";
+  if (uText && aText) return `${datePart}问：${uText} -> 结论：${aText}`;
+  return `${datePart}${uText || aText}`;
+}
 
-  const candidates = [trimmed];
-  const fenceMatch = trimmed.match(/```(?:json)?\s*([\s\S]*?)```/i);
+export function stripHiddenTagsForStream(rawText) {
+  let out = String(rawText || "");
+  // Remove complete <proposals>...</proposals> and <memory>...</memory> blocks
+  out = out.replace(/<proposals>[\s\S]*?<\/proposals>/gi, "");
+  out = out.replace(/<memory>[\s\S]*?<\/memory>/gi, "");
+  // Hide any incomplete trailing <proposals... or <memory... tag while streaming
+  out = out.replace(/<(?:proposals|memory)(?:\b[\s\S]*)?$/i, "");
+  // Also hide a tiny partial prefix like "<pro" or "<mem" at the very end of the stream
+  out = out.replace(/<(?:p(?:r(?:o(?:p(?:o(?:s(?:a(?:l(?:s)?)?)?)?)?)?)?)?|m(?:e(?:m(?:o(?:r(?:y)?)?)?)?)?)$/i, "");
+  return out.trimEnd();
+}
+
+function normalizeMemoryOps(rawList) {
+  if (!Array.isArray(rawList)) return [];
+  const out = [];
+  for (const item of rawList.slice(0, 5)) {
+    if (!item || typeof item !== "object") continue;
+    const op = ["add", "update", "remove"].includes(item.op) ? item.op : "add";
+    const id = String(item.id || "").trim();
+    const text = String(item.text || "").replace(/\s+/g, " ").trim().slice(0, 120);
+    if (op === "remove" && !id && !text) continue;
+    if (op !== "remove" && !text) continue;
+    out.push({ op, id, text });
+  }
+  return out;
+}
+
+export function applyMemoryOps(existingMemories, ops, todayKey = "") {
+  const list = Array.isArray(existingMemories) ? existingMemories.map((m) => ({ ...m })) : [];
+  const applied = [];
+
+  for (const opItem of ops || []) {
+    if (opItem.op === "remove") {
+      const idx = list.findIndex((m) => (opItem.id && m.id === opItem.id) || (opItem.text && m.text === opItem.text));
+      if (idx !== -1) {
+        const [removed] = list.splice(idx, 1);
+        applied.push({ op: "remove", id: removed.id, text: removed.text });
+      }
+      continue;
+    }
+
+    if (opItem.op === "update" && opItem.id) {
+      const target = list.find((m) => m.id === opItem.id);
+      if (target) {
+        target.text = opItem.text;
+        target.updatedAt = todayKey || target.updatedAt || "";
+        applied.push({ op: "update", id: target.id, text: target.text });
+        continue;
+      }
+    }
+
+    // Add (with clean dedup against identical text)
+    const dup = list.find((m) => m.text.toLowerCase() === opItem.text.toLowerCase());
+    if (dup) {
+      dup.updatedAt = todayKey || dup.updatedAt || "";
+      continue;
+    }
+    const newMem = {
+      id: `m${Date.now().toString(36).slice(-4)}${Math.random().toString(36).slice(2, 4)}`,
+      text: opItem.text,
+      updatedAt: todayKey || ""
+    };
+    list.unshift(newMem);
+    applied.push({ op: "add", id: newMem.id, text: newMem.text });
+  }
+
+  return {
+    nextMemories: list.slice(0, MAX_NAVI_MEMORIES),
+    applied
+  };
+}
+
+export function parseStructuredAssistantText(rawText) {
+  const raw = String(rawText || "").trim();
+  if (!raw) return { reply: "刚刚信号断了一下，再发一次？", proposals: [], memoryOps: [] };
+
+  // 1. Primary format (Bridge V5 streaming): raw Markdown + optional <proposals>[...]</proposals> & <memory>[...]</memory>
+  let proposals = [];
+  let memoryOps = [];
+
+  const propMatch = raw.match(/<proposals>\s*([\s\S]*?)\s*<\/proposals>/i);
+  if (propMatch?.[1]) {
+    try {
+      const parsed = JSON.parse(propMatch[1].trim());
+      proposals = normalizeProposals(Array.isArray(parsed) ? parsed : parsed?.proposals);
+    } catch {
+      proposals = [];
+    }
+  }
+
+  const memMatch = raw.match(/<memory>\s*([\s\S]*?)\s*<\/memory>/i);
+  if (memMatch?.[1]) {
+    try {
+      const parsed = JSON.parse(memMatch[1].trim());
+      memoryOps = normalizeMemoryOps(Array.isArray(parsed) ? parsed : [parsed]);
+    } catch {
+      memoryOps = [];
+    }
+  }
+
+  const stripped = stripHiddenTagsForStream(raw).trim();
+  if (propMatch || memMatch) {
+    return {
+      reply: stripped || "收到。",
+      proposals,
+      memoryOps
+    };
+  }
+
+  // 2. Backwards-compatible fallback if a model still replies with a JSON envelope
+  const candidates = [raw];
+  const fenceMatch = raw.match(/```(?:json)?\s*([\s\S]*?)```/i);
   if (fenceMatch?.[1]) candidates.push(fenceMatch[1].trim());
-  const balanced = extractBalancedJson(trimmed);
+  const balanced = extractBalancedJson(raw);
   if (balanced) candidates.push(balanced);
 
   for (const cand of candidates) {
@@ -404,7 +525,8 @@ export function parseStructuredAssistantText(rawText) {
       if (parsed && typeof parsed === "object" && typeof parsed.reply === "string" && parsed.reply.trim()) {
         return {
           reply: parsed.reply.trim(),
-          proposals: normalizeProposals(parsed.proposals)
+          proposals: normalizeProposals(parsed.proposals),
+          memoryOps: normalizeMemoryOps(parsed.memory)
         };
       }
     } catch {
@@ -412,7 +534,7 @@ export function parseStructuredAssistantText(rawText) {
     }
   }
 
-  return { reply: trimmed, proposals: [] };
+  return { reply: stripped || raw, proposals: [], memoryOps: [] };
 }
 
 function friendlyWebFetchError(err, status, bodyText) {
@@ -593,31 +715,221 @@ async function callWebAI({ profileId, systemPrompt, messages, maxTokens }) {
   }
 }
 
+function normalizeGeminiStreamUrl(baseUrl, model) {
+  const clean = String(baseUrl || DEFAULT_PROVIDER_URLS.gemini).trim().replace(/\/+$/, "");
+  const safeModel = encodeURIComponent(String(model || "").trim());
+  if (/\/models\/[^/]+:streamGenerateContent/i.test(clean)) {
+    return clean.includes("alt=sse") ? clean : `${clean}${clean.includes("?") ? "&" : "?"}alt=sse`;
+  }
+  if (/\/models\/[^/]+:generateContent$/i.test(clean)) {
+    return clean.replace(/:generateContent$/i, ":streamGenerateContent?alt=sse");
+  }
+  if (/\/models$/i.test(clean)) return `${clean}/${safeModel}:streamGenerateContent?alt=sse`;
+  return `${clean}/models/${safeModel}:streamGenerateContent?alt=sse`;
+}
+
+function extractTextField(val) {
+  if (typeof val === "string") return val;
+  if (Array.isArray(val)) return val.map((p) => (typeof p === "string" ? p : p?.text || "")).join("");
+  return "";
+}
+
+async function callWebAIStream({ profileId, systemPrompt, messages, signal, onDelta }) {
+  const store = loadWebRawStore();
+  const cfg = getWebProfileById(store, profileId);
+  if (!cfg?.apiKey) {
+    return { ok: false, error: "还没填 Key，去接口设置里填一下。" };
+  }
+  if (!cfg.model) {
+    return { ok: false, error: "还没选模型，去接口设置里先点「检测可用模型」。" };
+  }
+
+  const startedAt = performance.now();
+  let rawReply = "";
+  let thinkingText = "";
+  let resolvedModel = cfg.model;
+
+  const emit = (contentDelta, thinkingDelta) => {
+    if (contentDelta) rawReply += contentDelta;
+    if (thinkingDelta) thinkingText += thinkingDelta;
+    if ((contentDelta || thinkingDelta) && typeof onDelta === "function") {
+      onDelta(contentDelta, thinkingDelta);
+    }
+  };
+
+  try {
+    let res;
+    if (cfg.provider === "gemini") {
+      const url = normalizeGeminiStreamUrl(cfg.baseUrl, cfg.model);
+      const body = {
+        contents: messages.map((m) => ({
+          role: m.role === "assistant" ? "model" : "user",
+          parts: [{ text: String(m.content || "") }]
+        })),
+        generationConfig: { temperature: 0.6 }
+      };
+      if (systemPrompt) {
+        body.systemInstruction = { parts: [{ text: systemPrompt }] };
+      }
+      res = await fetch(url, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          "x-goog-api-key": cfg.apiKey
+        },
+        body: JSON.stringify(body),
+        signal
+      });
+    } else {
+      const url = normalizeOpenAIChatUrl(cfg.baseUrl);
+      const apiMessages = [];
+      if (systemPrompt) apiMessages.push({ role: "system", content: systemPrompt });
+      for (const m of messages) {
+        apiMessages.push({
+          role: m.role === "assistant" ? "assistant" : "user",
+          content: String(m.content || "")
+        });
+      }
+      res = await fetch(url, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          Authorization: `Bearer ${cfg.apiKey}`
+        },
+        body: JSON.stringify({
+          model: cfg.model,
+          messages: apiMessages,
+          temperature: 0.6,
+          stream: true
+        }),
+        signal
+      });
+    }
+
+    if (!res.ok) {
+      const errText = await res.text().catch(() => "");
+      return { ok: false, error: friendlyWebFetchError(null, res.status, errText) };
+    }
+
+    const contentType = (res.headers.get("content-type") || "").toLowerCase();
+    if (!res.body || (!contentType.includes("text/event-stream") && contentType.includes("application/json"))) {
+      const text = await res.text();
+      const json = JSON.parse(text);
+      if (cfg.provider === "gemini") {
+        const parts = json?.candidates?.[0]?.content?.parts || [];
+        for (const p of parts) {
+          if (p?.thought) emit("", String(p.text || ""));
+          else emit(String(p?.text || ""), "");
+        }
+      } else {
+        resolvedModel = json?.model || cfg.model;
+        const msg = json?.choices?.[0]?.message || {};
+        emit(extractTextField(msg.content), extractTextField(msg.reasoning_content || msg.thinking || msg.reasoning));
+      }
+      return {
+        ok: true,
+        rawReply,
+        thinkingText,
+        model: resolvedModel,
+        latencyMs: Math.round(performance.now() - startedAt)
+      };
+    }
+
+    const reader = res.body.getReader();
+    const decoder = new TextDecoder("utf-8");
+    let buffer = "";
+
+    const handleSseData = (payloadStr) => {
+      if (!payloadStr || payloadStr === "[DONE]") return;
+      let json;
+      try {
+        json = JSON.parse(payloadStr);
+      } catch {
+        return;
+      }
+      if (cfg.provider === "gemini") {
+        const parts = json?.candidates?.[0]?.content?.parts || [];
+        for (const p of parts) {
+          if (!p?.text) continue;
+          if (p.thought) emit("", String(p.text));
+          else emit(String(p.text), "");
+        }
+        return;
+      }
+      if (json?.model) resolvedModel = json.model;
+      const choice = json?.choices?.[0];
+      const delta = choice?.delta || choice?.message;
+      if (!delta) return;
+      const cDelta = extractTextField(delta.content);
+      const tDelta = extractTextField(delta.reasoning_content || delta.thinking || delta.reasoning);
+      emit(cDelta, tDelta);
+    };
+
+    while (true) {
+      const { value, done } = await reader.read();
+      if (done) break;
+      buffer += decoder.decode(value, { stream: true });
+      const lines = buffer.split(/\r?\n/);
+      buffer = lines.pop() || "";
+      for (const line of lines) {
+        const trimmed = line.trim();
+        if (!trimmed || trimmed.startsWith(":")) continue;
+        if (trimmed.startsWith("data:")) {
+          handleSseData(trimmed.slice(5).trim());
+        }
+      }
+    }
+    if (buffer.trim().startsWith("data:")) {
+      handleSseData(buffer.trim().slice(5).trim());
+    }
+
+    return {
+      ok: true,
+      rawReply,
+      thinkingText,
+      model: resolvedModel,
+      latencyMs: Math.round(performance.now() - startedAt)
+    };
+  } catch (err) {
+    if (err?.name === "AbortError") {
+      return { ok: false, cancelled: true, error: "已停止生成" };
+    }
+    return { ok: false, error: friendlyWebFetchError(err) };
+  }
+}
+
 export function buildNaviSystemPrompt(snapshot) {
   const slotNames = (snapshot.remainingSlots || []).map((s) => `${s.id}(${s.label})`).join("、") || "evening(晚上)";
   const lines = [
-    "你是「Navi」，用户在日常规划与学习上的搭档。始终使用简体中文，禁止使用任何 emoji。",
+    "你是「Navi」，用户的日常规划与学习搭档。始终使用简体中文，禁止使用任何 emoji。",
     "沟通风格：",
     "1. 语气温暖、真诚、鼓励式，像靠谱朋友兼 Notion AI 助手；正常自然篇幅交流，不必刻意压短，不要冷漠或说教。",
-    "2. 动机驱动 + 小步拆解 + 控制认知负荷：面对复习或大任务（如期末周、CS61C），帮用户拆成颗粒度细、做完马上有正反馈的小步骤；每轮聚焦 1~2 个立刻能动手的下一步，不一口气甩出压垮人的大清单。",
-    "3. 信息清晰、直接讲透：给出建议、拆解或概念讲解时，先用通俗的话讲明「为什么先做这一步、具体怎么做」，再自然收尾问一句确认或想法。学习和打游戏、出门放松完全可以并存。做阶段复盘时，界面会自动展示五维雷达图与柱条，无需重复罗列原始五维数值字符串。",
-    "4. 严格输出单个合法 JSON（不要用 Markdown 代码块包裹整个 JSON）：",
-    '{',
-    '  "reply": "自然流畅的回复（支持标准 Markdown：加粗、小标题、列表、行内代码）",',
-    '  "proposals": [',
-    '    { "id": "p1", "type": "addSlotTask", "slotId": "morning|lunch|afternoon|evening", "title": "具体小步骤(16字内)", "locationId": "可选", "locationName": "可选", "stat": "study|engineering|fitness|explore|life", "points": 2 }',
-    '  ]',
-    '}',
-    "proposals 最多 4 条；也支持 addQuestSubtask（questId/title/target/unit，往长期委托里追加细分子进度条）、openMap（locationId/locationName/title）、openQuest（questId/title）。纯聊天或复盘可为 []。",
+    "2. 动机驱动 + 小步拆解 + 控制认知负荷：面对复习或课程作业（如 CS61C、CS188、期末周），拆成颗粒度细、做完马上有正反馈的小步骤；每轮聚焦 1~2 个立刻能动手的下一步，不一口气扔出压垮人的长清单。",
+    "3. 信息清晰、直接讲透：给出建议、拆解或概念讲解时，先用通俗的话讲明「为什么先做这一步、具体怎么做」，再自然收尾问一句确认或想法。学习和打游戏、出门放松完全可以并存。做阶段复盘时界面会自动画五维雷达与柱条，无需重复罗列原始五维数值字符串。",
+    "4. 输出格式（支持实时流式，直接写 Markdown 正文，不要把正文包进 JSON！）：",
+    "   - 直接输出自然流畅的标准 Markdown 回复（支持加粗、小标题、列表、行内代码）。",
+    "   - 仅当给出可一键采纳的具体动作建议时，在回复最末尾另起一行附加：",
+    '     <proposals>[{"id":"p1","type":"addSlotTask","slotId":"afternoon","title":"具体小步骤(16字内)","locationId":"可选","locationName":"可选","stat":"study|engineering|fitness|explore|life","points":2}]</proposals>',
+    "     proposals 最多 4 条；也支持 addQuestSubtask（questId/title/target/unit，往课程或目标里追加子项）、openMap（locationId/locationName/title）、openQuest（questId/title）。纯闲聊或复盘不需要输出 <proposals>。",
+    "   - 长期记忆自动维护（仅当用户在对话中透露了值得跨对话记住的新事实、新课程、个人偏好，或推翻了旧记忆时，才在回复最末尾附加）：",
+    '     <memory>[{"op":"add","text":"极简事实或偏好(30字内)"},{"op":"update","id":"已有记忆id","text":"更新后内容"},{"op":"remove","id":"过期记忆id"}]</memory>',
+    "     不要重复记住已经存在「Navi 长期记忆」或「在学课程」里的内容。",
+    "",
+    "=== Navi 长期记忆（跨对话画像，直接默认已知，绝不要反问确认） ===",
+    snapshot.memoriesSummary || "暂无自定义记忆",
+    "",
+    "=== 近期跨对话摘要 ===",
+    snapshot.recentThreadsSummary || "无",
     "",
     "=== 此刻真实状态（北京时间） ===",
     `时间：${snapshot.dateKey} ${snapshot.weekday} ${snapshot.timeHHMM}（当前：${snapshot.currentSlotLabel}；剩余可排：${slotNames}）`,
     `长沙天气：${snapshot.weatherLabel}${snapshot.weatherTemp !== null ? ` ${snapshot.weatherTemp}°C` : ""}`,
-    `目标与考试倒计时：\n${snapshot.palacesSummary || "暂无"}`,
+    `在学课程（用户正在修/自学的课程清单，直接作为已知事实）：\n${snapshot.coursesSummary || "暂无"}`,
+    `个人目标（非课程长期习惯）：\n${snapshot.goalsSummary || "暂无"}`,
+    `目标与考试倒计时（DDL）：\n${snapshot.palacesSummary || "暂无"}`,
     `今日课表与安排：\n${snapshot.todaySlotsSummary || "暂无"}`,
     `苹果提醒事项：\n${snapshot.remindersSummary || "无"}`,
-    `进行中长期委托（含细分子项）：\n${snapshot.questsSummary || "无"}`,
-    `已归档委托：\n${snapshot.archivedQuestsSummary || "无"}`,
+    `已归档课程/目标：\n${snapshot.archivedQuestsSummary || "无"}`,
     `近7天行动足迹：\n${snapshot.recentLogsSummary || "暂无记录"}`,
     `已解锁地点与选项：\n${snapshot.locationsSummary || "无"}`,
     `近14天五维：${snapshot.statsSummary || "无"}`
@@ -718,6 +1030,7 @@ export function createAIClient({ onStoreUpdate }) {
   const pendingModels = new Map();
   const pendingTests = new Map();
   const pendingChats = new Map();
+  const pendingStreamDeltas = new Map();
   let saveResolvers = [];
 
   if (isNativeIOS()) {
@@ -752,8 +1065,17 @@ export function createAIClient({ onStoreUpdate }) {
       }
     });
 
+    onNativeEvent("aiChatDelta", (payload) => {
+      const reqId = payload?.requestId;
+      const handler = reqId ? pendingStreamDeltas.get(reqId) : null;
+      if (handler) {
+        handler(String(payload.delta || ""), String(payload.thinkingDelta || ""));
+      }
+    });
+
     onNativeEvent("aiChatResult", (payload) => {
       const reqId = payload?.requestId;
+      if (reqId) pendingStreamDeltas.delete(reqId);
       const resolve = reqId ? pendingChats.get(reqId) : null;
       if (resolve) {
         pendingChats.delete(reqId);
@@ -861,6 +1183,76 @@ export function createAIClient({ onStoreUpdate }) {
       });
       if (!res.ok) return { requestId, ok: false, error: res.error };
       return { requestId, ok: true, latencyMs: res.latencyMs, model: res.model };
+    },
+
+    chatStream({ systemPrompt, messages, onDelta }) {
+      const requestId = `cs-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`;
+      if (isNativeIOS()) {
+        const promise = new Promise((resolve) => {
+          if (typeof onDelta === "function") {
+            pendingStreamDeltas.set(requestId, onDelta);
+          }
+          pendingChats.set(requestId, (payload) => {
+            pendingStreamDeltas.delete(requestId);
+            if (!payload?.ok) {
+              resolve({
+                ok: false,
+                cancelled: Boolean(payload?.cancelled),
+                error: payload?.error || "Navi 暂时没回信"
+              });
+              return;
+            }
+            const rawText = typeof payload.rawReply === "string" ? payload.rawReply : String(payload.reply || "");
+            const parsed = parseStructuredAssistantText(rawText);
+            const fallbackProps = normalizeProposals(payload.proposals);
+            resolve({
+              ok: true,
+              reply: parsed.reply,
+              proposals: parsed.proposals.length ? parsed.proposals : fallbackProps,
+              memoryOps: parsed.memoryOps || [],
+              thinkingText: String(payload.thinkingText || "").trim()
+            });
+          });
+          sendNativeAIChatStream({ requestId, systemPrompt, messages });
+          setTimeout(() => {
+            if (pendingChats.has(requestId)) {
+              pendingChats.delete(requestId);
+              pendingStreamDeltas.delete(requestId);
+              resolve({ ok: false, error: "回复超时（120秒），请稍后再试。" });
+            }
+          }, 122000);
+        });
+        return {
+          promise,
+          cancel() {
+            cancelNativeAIChat(requestId);
+          }
+        };
+      }
+
+      const controller = new AbortController();
+      const promise = callWebAIStream({
+        systemPrompt,
+        messages,
+        signal: controller.signal,
+        onDelta
+      }).then((res) => {
+        if (!res.ok) return { ok: false, cancelled: Boolean(res.cancelled), error: res.error };
+        const parsed = parseStructuredAssistantText(res.rawReply);
+        return {
+          ok: true,
+          reply: parsed.reply,
+          proposals: parsed.proposals,
+          memoryOps: parsed.memoryOps || [],
+          thinkingText: String(res.thinkingText || "").trim()
+        };
+      });
+      return {
+        promise,
+        cancel() {
+          controller.abort();
+        }
+      };
     },
 
     async chat({ systemPrompt, messages }) {

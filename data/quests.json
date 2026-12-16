@@ -1,9 +1,11 @@
 {
-  "schemaVersion": 2,
+  "schemaVersion": 3,
   "quests": [
     {
       "id": "cs61c",
+      "kind": "course",
       "title": "CS61C",
+      "subtitle": "Computer Architecture",
       "stat": "engineering",
       "pointsPerStep": 2,
       "status": "active",
@@ -17,7 +19,9 @@
     },
     {
       "id": "campus-run",
+      "kind": "goal",
       "title": "校园跑",
+      "subtitle": "",
       "stat": "fitness",
       "pointsPerStep": 2,
       "status": "active",

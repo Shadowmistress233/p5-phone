@@ -144,26 +144,82 @@
     <!-- VIEW 3: P5 SNS (NAVI MESSENGER) -->
     <section id="view-sns" class="view view-sns" aria-label="SNS">
       <header class="sns-topbar">
-        <span class="sns-logo-stamp">SNS</span>
-        <button type="button" id="btn-sns-config" class="sns-contact-trigger" aria-label="Navi 接口与模型设置">
+        <div class="sns-topbar-left">
+          <button type="button" id="btn-sns-drawer" class="sns-menu-btn" aria-label="对话列表">
+            <svg viewBox="0 0 256 256" aria-hidden="true">
+              <path fill="currentColor" d="M224,128a8,8,0,0,1-8,8H40a8,8,0,0,1,0-16H216A8,8,0,0,1,224,128ZM40,72H216a8,8,0,0,0,0-16H40a8,8,0,0,0,0,16ZM216,184H40a8,8,0,0,0,0,16H216a8,8,0,0,0,0-16Z"/>
+            </svg>
+          </button>
+          <span class="sns-logo-stamp">SNS</span>
+        </div>
+        <button type="button" id="btn-sns-memory" class="sns-contact-trigger" aria-label="Navi 记忆本">
           <img class="sns-top-avatar" src="./assets/navi-avatar.png" alt="Navi" />
           <span class="sns-top-name">Navi</span>
           <span id="sns-online-dot" class="sns-online-dot" aria-hidden="true"></span>
         </button>
       </header>
 
-      <!-- Lightweight Threads Drawer (toggled by tapping Navi; API config lives in Settings) -->
-      <div id="sns-config-panel" class="sns-config-panel is-hidden">
-        <div class="sns-ctx-row">
-          <span id="sns-ctx-meter" class="sns-ctx-meter">携带 0/10 条 · 自动防超限</span>
-          <div class="sns-drawer-actions">
-            <button type="button" id="btn-sns-review" class="plain-link">阶段复盘</button>
-            <button type="button" id="btn-sns-new-thread" class="sns-inline-accent">+ 新对话</button>
-            <button type="button" id="btn-sns-open-settings" class="plain-link">接口设置 ›</button>
+      <!-- Dim Backdrop for Slide-Over Sidebar / Memory Drawer -->
+      <div id="sns-backdrop" class="sns-backdrop is-hidden" aria-hidden="true"></div>
+
+      <!-- Full-Height Left Slide-Over Conversation Sidebar -->
+      <aside id="sns-sidebar" class="sns-sidebar" aria-hidden="true" aria-label="对话管理">
+        <div class="sns-drawer-head">
+          <span class="sns-drawer-title">对话</span>
+          <button type="button" id="btn-close-sns-sidebar" class="plain-link plain-link-muted" aria-label="关闭">×</button>
+        </div>
+
+        <div class="sns-sidebar-actions">
+          <button type="button" id="btn-sns-new-thread" class="slash-cta sns-new-cta">+ 新对话</button>
+          <div class="sns-sidebar-shortcuts">
+            <button type="button" id="btn-sns-review" class="sns-shortcut-btn">
+              <svg viewBox="0 0 256 256" aria-hidden="true"><path fill="currentColor" d="M224,200h-8V40a8,8,0,0,0-8-8H152a8,8,0,0,0-8,8V80H96a8,8,0,0,0-8,8v40H48a8,8,0,0,0-8,8v64H32a8,8,0,0,0,0,16H224a8,8,0,0,0,0-16ZM160,48h40V200H160ZM104,96h40V200H104ZM56,144H88v56H56Z"/></svg>
+              <span>阶段复盘</span>
+            </button>
+            <button type="button" id="btn-sns-open-memory" class="sns-shortcut-btn">
+              <svg viewBox="0 0 256 256" aria-hidden="true"><path fill="currentColor" d="M208,32H48A16,16,0,0,0,32,48V208a16,16,0,0,0,16,16H208a16,16,0,0,0,16-16V48A16,16,0,0,0,208,32ZM176,168H80a8,8,0,0,1,0-16h96a8,8,0,0,1,0,16Zm0-32H80a8,8,0,0,1,0-16h96a8,8,0,0,1,0,16Zm0-32H80a8,8,0,0,1,0-16h96a8,8,0,0,1,0,16Z"/></svg>
+              <span>记忆本</span>
+              <span id="sns-mem-badge" class="sns-mem-badge">0</span>
+            </button>
           </div>
         </div>
-        <ul id="sns-threads-list" class="sns-threads-list"></ul>
-      </div>
+
+        <div id="sns-threads-list" class="sns-sidebar-threads"></div>
+
+        <footer class="sns-sidebar-foot">
+          <button type="button" id="btn-sns-open-settings" class="sns-foot-link">
+            <span class="sns-foot-left">
+              <span id="sns-sidebar-dot" class="sys-status-dot" aria-hidden="true"></span>
+              <span id="sns-sidebar-model" class="sns-foot-model">未连接</span>
+            </span>
+            <span class="sns-foot-go">接口 ›</span>
+          </button>
+        </footer>
+      </aside>
+
+      <!-- Full-Height Right Slide-Over Navi Memory Drawer -->
+      <aside id="sns-memory-drawer" class="sns-memory-drawer" aria-hidden="true" aria-label="Navi 长期记忆">
+        <div class="sns-drawer-head">
+          <div class="sns-mem-head-left">
+            <img class="sns-mem-avatar" src="./assets/navi-avatar.png" alt="Navi" />
+            <div>
+              <div class="sns-drawer-title">Navi 记忆</div>
+              <div class="sns-mem-cap-row">
+                <span id="sns-mem-count" class="sns-mem-count">0 / 30</span>
+                <span id="sns-mem-meter" class="sns-mem-meter" aria-hidden="true"></span>
+              </div>
+            </div>
+          </div>
+          <button type="button" id="btn-close-sns-memory" class="plain-link plain-link-muted" aria-label="关闭">×</button>
+        </div>
+
+        <form id="sns-memory-form" class="sns-memory-form">
+          <input id="input-sns-memory" class="line-input" type="text" placeholder="补充一条记忆…" required />
+          <button type="submit" class="sns-mem-add-btn">记住</button>
+        </form>
+
+        <ul id="sns-memories-list" class="sns-memories-list"></ul>
+      </aside>
 
       <!-- P5 SNS Messenger Stream -->
       <main id="sns-messages" class="sns-messages" aria-label="与 Navi 的对话">
@@ -179,7 +235,7 @@
       </div>
     </section>
 
-    <!-- VIEW 4: STATUS, LEVELS & LONG-TERM QUESTS -->
+    <!-- VIEW 4: STATUS, LEVELS, COURSES & GOALS -->
     <section id="view-status" class="view view-status" aria-label="状态">
       <header class="status-hero">
         <div class="status-hero-left">
@@ -202,11 +258,23 @@
 
       <div id="stat-levels-grid" class="stat-levels-grid" aria-label="永久成长等级"></div>
 
-      <div class="quests-section">
+      <!-- Courses 2-Column Visual Dashboard (Gradescope-inspired P5 Tiles) -->
+      <div class="courses-section">
         <div class="section-head-row">
-          <div class="section-heading">长期委托</div>
+          <div class="section-heading">在学课程</div>
           <div class="section-actions">
             <button type="button" id="btn-toggle-archived" class="section-action-link">已归档 0</button>
+            <button type="button" id="btn-new-course" class="section-action-link section-action-accent">+ 课程</button>
+          </div>
+        </div>
+        <div id="courses-grid" class="courses-grid"></div>
+      </div>
+
+      <!-- Non-Course Personal Goals / Habits -->
+      <div class="quests-section">
+        <div class="section-head-row">
+          <div class="section-heading">个人目标</div>
+          <div class="section-actions">
             <button type="button" id="btn-new-quest" class="section-action-link section-action-accent">+ 新建</button>
           </div>
         </div>
@@ -276,7 +344,7 @@
             </span>
           </button>
         </nav>
-        <div class="sys-version-foot">P5 Phone · v1.2.0</div>
+        <div class="sys-version-foot">P5 Phone · v1.3.0</div>
       </div>
 
       <!-- LEVEL 2A: NAVI API PROFILES LIST -->
@@ -428,8 +496,21 @@
       <!-- Inline Frameless Edit Mode -->
       <form id="quest-edit-mode" class="quest-mode quest-edit-form is-hidden">
         <div class="field-group">
-          <label class="field-label" for="edit-quest-title">委托名称</label>
-          <input id="edit-quest-title" class="line-input line-input-lg" type="text" placeholder="例如：CS61C" required />
+          <span class="field-label">类型</span>
+          <div id="edit-quest-kind" class="quest-kind-row" role="radiogroup" aria-label="项目类型">
+            <button type="button" class="quest-kind-btn is-picked" data-kind="course">在学课程</button>
+            <button type="button" class="quest-kind-btn" data-kind="goal">个人目标</button>
+          </div>
+        </div>
+
+        <div class="field-group">
+          <label class="field-label" for="edit-quest-title">名称</label>
+          <input id="edit-quest-title" class="line-input line-input-lg" type="text" placeholder="例如：CS188 / 校园跑" required />
+        </div>
+
+        <div id="edit-quest-subtitle-group" class="field-group">
+          <label class="field-label" for="edit-quest-subtitle">课程副标题（可选）</label>
+          <input id="edit-quest-subtitle" class="line-input" type="text" placeholder="例如：Introduction to AI" />
         </div>
 
         <div class="field-group">

@@ -2,11 +2,15 @@ import { renderMapSvg, resetMapCamera, getMapViewportCenterWorld } from "./map-s
 import {
   DEFAULT_PROVIDER_URLS,
   MAX_CONTEXT_MESSAGES,
+  MAX_NAVI_MEMORIES,
   createEmptyThread,
   deriveThreadTitle,
+  deriveThreadDigest,
   loadSnsThreads,
   saveSnsThreads,
   buildBoundedContextMessages,
+  stripHiddenTagsForStream,
+  applyMemoryOps,
   buildNaviSystemPrompt,
   buildLocalDemoResponse,
   createAIClient
@@ -81,6 +85,8 @@ const DEFAULT_STATE = {
   quests: null,
   // User-editable Palace / Exam countdown queue (seeded from schedule.json countdown)
   palaces: null,
+  // ChatGPT-style cross-thread atomic memories for Navi (max 30 items)
+  naviMemories: [],
   // dayKey ("YYYY-MM-DD") -> { [slotId]: { items: [{ id, text, locationId?, locationName?, stat?, points?, done, xpGranted? }] } }
   days: {},
   logs: []
@@ -126,6 +132,7 @@ let isEditingQuest = false;
 let isCreatingQuest = false;
 let deleteConfirmArmed = false;
 let editDraftStat = "engineering";
+let editDraftKind = "course";
 let toastTimer = null;
 
 // Native iOS Calendar, Reminders & Notifications state (populated only inside iOS WKWebView)
@@ -157,7 +164,7 @@ function getNaviAvatarSrc() {
 
 function syncNaviAvatarImgs() {
   const src = getNaviAvatarSrc();
-  document.querySelectorAll(".sns-top-avatar, .sns-avatar-img, .sys-avatar-thumb").forEach((img) => {
+  document.querySelectorAll(".sns-top-avatar, .sns-avatar-img, .sys-avatar-thumb, .sns-mem-avatar").forEach((img) => {
     img.src = src;
   });
 }
@@ -210,8 +217,10 @@ let showSnsModelsPicker = false;
 let snsEditingProfileId = "default"; // null when creating a brand new profile
 let snsDraftProvider = "openai";
 let snsModelFilter = "";
-let isSnsConfigOpen = false;
+let isSnsSidebarOpen = false;
+let isSnsMemoryOpen = false;
 let isSnsBusy = false;
+let snsStreamState = null; // { rawContent, thinkingText, startedAt, cancelFn, timerId }
 let isSnsTesting = false;
 let isSnsFetchingModels = false;
 let snsConfigStatusText = "";
@@ -336,6 +345,7 @@ function loadState() {
       locationActivities: fromLegacy ? null : (parsed.locationActivities || null),
       quests: Array.isArray(parsed.quests) ? parsed.quests : null,
       palaces: Array.isArray(parsed.palaces) ? parsed.palaces : null,
+      naviMemories: Array.isArray(parsed.naviMemories) ? parsed.naviMemories : [],
       days: fromLegacy ? {} : (parsed.days || {}),
       logs: Array.isArray(parsed.logs) ? parsed.logs : []
     };
@@ -1665,7 +1675,33 @@ function getQuests() {
   if (!Array.isArray(appState.quests)) {
     appState.quests = structuredClone(questsData?.quests || []);
   }
+  for (const q of appState.quests) {
+    if (!q.kind) {
+      q.kind = (q.id === "campus-run" || q.stat === "fitness" || q.stat === "life") ? "goal" : "course";
+    }
+    if (typeof q.subtitle !== "string") q.subtitle = "";
+  }
   return appState.quests;
+}
+
+function getNaviMemories() {
+  if (!Array.isArray(appState.naviMemories)) {
+    appState.naviMemories = [];
+  }
+  return appState.naviMemories;
+}
+
+function summarizeQuestUnits(quest) {
+  const subs = quest.subtasks || [];
+  let done = 0;
+  let total = 0;
+  for (const s of subs) {
+    const t = Math.max(1, Number(s.target) || 1);
+    const c = Math.max(0, Math.min(t, Number(s.current) || 0));
+    done += c;
+    total += t;
+  }
+  return { done, total };
 }
 
 function computeQuestPct(quest) {
@@ -1715,26 +1751,81 @@ function renderStatus() {
   }
 
   const allQuests = getQuests();
-  const activeQuests = allQuests.filter((q) => q.status !== "archived");
-  const archivedQuests = allQuests.filter((q) => q.status === "archived");
+  const activeAll = allQuests.filter((q) => q.status !== "archived");
+  const archivedAll = allQuests.filter((q) => q.status === "archived");
 
   const archBtn = document.getElementById("btn-toggle-archived");
-  if (archivedQuests.length === 0 && !showArchivedQuests) {
+  if (archivedAll.length === 0 && !showArchivedQuests) {
     archBtn.classList.add("is-hidden");
   } else {
     archBtn.classList.remove("is-hidden");
-    archBtn.textContent = showArchivedQuests ? `进行中 (${activeQuests.length})` : `已归档 ${archivedQuests.length}`;
+    archBtn.textContent = showArchivedQuests ? `进行中 (${activeAll.length})` : `已归档 ${archivedAll.length}`;
     archBtn.classList.toggle("is-active", showArchivedQuests);
   }
 
-  const visibleQuests = showArchivedQuests ? archivedQuests : activeQuests;
+  const visiblePool = showArchivedQuests ? archivedAll : activeAll;
+  const visibleCourses = visiblePool.filter((q) => q.kind === "course");
+  const visibleGoals = visiblePool.filter((q) => q.kind !== "course");
+
+  // 1. Gradescope-inspired 2-column P5 Courses Grid
+  const coursesGrid = document.getElementById("courses-grid");
+  if (coursesGrid) {
+    coursesGrid.innerHTML = "";
+    for (const c of visibleCourses) {
+      const pct = computeQuestPct(c);
+      const isArchived = c.status === "archived";
+      const { done, total } = summarizeQuestUnits(c);
+      const subText = c.subtitle || `${(c.subtasks || []).length} 项细分`;
+      const tile = document.createElement("button");
+      tile.type = "button";
+      tile.className = `course-tile${isArchived ? " is-archived" : ""}`;
+      tile.innerHTML = `
+        <div class="course-tile-body">
+          <div class="course-tile-top">
+            <span class="course-tile-title">${escapeHtml(c.title)}</span>
+            <span class="course-tile-pct">${pct}%</span>
+          </div>
+          <span class="course-tile-sub">${escapeHtml(subText)}</span>
+        </div>
+        <div class="course-tile-foot">
+          <div class="course-tile-bar-track"><span class="course-tile-bar" style="width:${pct}%"></span></div>
+          <span>${done} / ${total} 项</span>
+          <span>›</span>
+        </div>
+      `;
+      tile.addEventListener("click", () => {
+        haptic("selection");
+        openQuestDetail(c.id);
+      });
+      coursesGrid.appendChild(tile);
+    }
+
+    if (visibleCourses.length === 0) {
+      if (!showArchivedQuests) {
+        const addTile = document.createElement("button");
+        addTile.type = "button";
+        addTile.className = "course-tile-add";
+        addTile.style.gridColumn = "1 / -1";
+        addTile.innerHTML = `<span class="course-tile-add-plus">+</span><span>添加第一门课程</span>`;
+        addTile.addEventListener("click", () => {
+          haptic("selection");
+          openNewQuestEditor("course");
+        });
+        coursesGrid.appendChild(addTile);
+      } else {
+        coursesGrid.innerHTML = `<div class="log-empty" style="grid-column:1/-1;">还没有已归档的课程。</div>`;
+      }
+    }
+  }
+
+  // 2. Non-Course Personal Goals / Habits List
   const questsList = document.getElementById("quests-list");
   questsList.innerHTML = "";
 
-  if (visibleQuests.length === 0) {
-    questsList.innerHTML = `<li class="log-empty">${showArchivedQuests ? "还没有已归档的委托。" : "还没有进行中的委托，点右上角 + 新建。"}</li>`;
+  if (visibleGoals.length === 0) {
+    questsList.innerHTML = `<li class="log-empty">${showArchivedQuests ? "还没有已归档的目标。" : "还没有个人目标，点右上角 + 新建。"}</li>`;
   } else {
-    for (const q of visibleQuests) {
+    for (const q of visibleGoals) {
       const pct = computeQuestPct(q);
       const isSingle = (q.subtasks || []).length === 1;
       const singleSub = isSingle ? q.subtasks[0] : null;
@@ -1826,10 +1917,11 @@ function openQuestDetail(questId, startInEdit = false) {
   switchView("quest");
 }
 
-function openNewQuestEditor() {
+function openNewQuestEditor(defaultKind = "goal") {
   activeQuestId = null;
   isCreatingQuest = true;
   isEditingQuest = true;
+  editDraftKind = defaultKind === "course" ? "course" : "goal";
   deleteConfirmArmed = false;
   switchView("quest");
 }
@@ -1882,7 +1974,9 @@ function renderQuestDetail() {
 
   renderQuestRingSvg(pct, isArchived);
   document.getElementById("quest-detail-title").textContent = quest.title;
-  document.getElementById("quest-detail-meta").textContent = `${statLabel} · ${quest.subtasks.length} 项细分`;
+  const kindLabel = quest.kind === "course" ? "在学课程" : "个人目标";
+  const metaParts = [kindLabel, quest.subtitle || `${statLabel} · ${quest.subtasks.length} 项细分`].filter(Boolean);
+  document.getElementById("quest-detail-meta").textContent = metaParts.join(" · ");
 
   const badge = document.getElementById("quest-archived-badge");
   if (isArchived) {
@@ -1989,25 +2083,38 @@ function stepSubtask(questId, subId, delta) {
   renderAll();
 }
 
+function syncQuestKindButtons() {
+  document.querySelectorAll("#edit-quest-kind .quest-kind-btn").forEach((btn) => {
+    btn.classList.toggle("is-picked", btn.dataset.kind === editDraftKind);
+  });
+  const subGroup = document.getElementById("edit-quest-subtitle-group");
+  if (subGroup) subGroup.classList.toggle("is-hidden", editDraftKind !== "course");
+}
+
 function populateQuestEditor() {
   const existing = isCreatingQuest ? null : getQuests().find((q) => q.id === activeQuestId);
+  editDraftKind = existing ? (existing.kind === "course" ? "course" : "goal") : editDraftKind;
   document.getElementById("edit-quest-title").value = existing ? existing.title : "";
-  editDraftStat = existing ? existing.stat : "engineering";
+  const subInput = document.getElementById("edit-quest-subtitle");
+  if (subInput) subInput.value = existing ? (existing.subtitle || "") : "";
+  editDraftStat = existing ? existing.stat : (editDraftKind === "course" ? "study" : "fitness");
 
+  syncQuestKindButtons();
   renderStatPicker();
 
   const container = document.getElementById("edit-subtasks-container");
   container.innerHTML = "";
-  const subs = existing?.subtasks?.length
-    ? existing.subtasks
-    : [{ id: `sub-${Date.now()}`, label: "Lecture", current: 0, target: 20, unit: "节" }];
+  const defaultSub = editDraftKind === "course"
+    ? { id: `sub-${Date.now()}`, label: "Assignments", current: 0, target: 20, unit: "个" }
+    : { id: `sub-${Date.now()}`, label: "打卡次数", current: 0, target: 20, unit: "次" };
+  const subs = existing?.subtasks?.length ? existing.subtasks : [defaultSub];
   for (const s of subs) {
     container.appendChild(createSubtaskEditRow(s));
   }
 
   const delBtn = document.getElementById("btn-quest-delete");
   delBtn.classList.toggle("is-hidden", isCreatingQuest);
-  delBtn.textContent = deleteConfirmArmed ? "确认删除？" : "删除委托";
+  delBtn.textContent = deleteConfirmArmed ? "确认删除？" : (editDraftKind === "course" ? "删除课程" : "删除目标");
   delBtn.classList.toggle("is-confirming", deleteConfirmArmed);
 }
 
@@ -2067,12 +2174,15 @@ function saveQuestEditor(ev) {
 
   if (subtasks.length === 0) return;
 
+  const subtitle = (document.getElementById("edit-quest-subtitle")?.value || "").trim();
   const quests = getQuests();
   if (isCreatingQuest) {
     const newId = `q-${Date.now().toString(36)}`;
     quests.unshift({
       id: newId,
+      kind: editDraftKind,
       title,
+      subtitle: editDraftKind === "course" ? subtitle : "",
       stat: editDraftStat,
       pointsPerStep: 2,
       status: "active",
@@ -2081,14 +2191,16 @@ function saveQuestEditor(ev) {
     });
     activeQuestId = newId;
     showArchivedQuests = false;
-    showToast("已新建委托", title);
+    showToast(editDraftKind === "course" ? "已添加课程" : "已新建目标", title);
   } else {
     const q = quests.find((item) => item.id === activeQuestId);
     if (q) {
+      q.kind = editDraftKind;
       q.title = title;
+      q.subtitle = editDraftKind === "course" ? subtitle : "";
       q.stat = editDraftStat;
       q.subtasks = subtasks;
-      showToast("委托已更新", title);
+      showToast(editDraftKind === "course" ? "课程已更新" : "目标已更新", title);
     }
   }
 
@@ -2418,11 +2530,28 @@ function buildSnsContextSnapshot() {
       pct: computeQuestPct(q)
     }));
 
-  const questLines = activeQuests.map((q) => {
+  const formatQuestLine = (q) => {
     const subs = (q.subtasks || []).map((s) => `${s.label} ${s.current}/${s.target}${s.unit || ""}`).join("，");
-    return `- ${q.title} (id:${q.id}, 总进度 ${q.pct}%): ${subs || "无细分项"}`;
-  });
+    const subTitle = q.subtitle ? ` (${q.subtitle})` : "";
+    return `- ${q.title}${subTitle} [id:${q.id}, 总进度 ${q.pct}%]: ${subs || "无细分项"}`;
+  };
+  const courseLines = activeQuests.filter((q) => q.kind === "course").map(formatQuestLine);
+  const goalLines = activeQuests.filter((q) => q.kind !== "course").map(formatQuestLine);
+  const questLines = activeQuests.map(formatQuestLine);
   const archivedQuestLines = archivedQuests.slice(0, 6).map((q) => `- ${q.title}（已归档，完成度 ${q.pct}%）`);
+
+  const memories = getNaviMemories();
+  const memoriesSummary = memories.length
+    ? memories.map((m) => `- [id:${m.id}] ${m.text}`).join("\n")
+    : "";
+
+  const activeThreadId = snsThreadStore?.activeThreadId;
+  const recentThreadLines = (snsThreadStore?.threads || [])
+    .filter((t) => t.id !== activeThreadId && (t.messages || []).some((m) => !m.isError))
+    .slice(0, 3)
+    .map((t) => t.digest || deriveThreadDigest(t))
+    .filter(Boolean)
+    .map((d) => `- ${d}`);
 
   const weekAgoKey = shiftDateKey(todayKey, -6);
   const recentLogs = (appState.logs || []).filter((l) => l.date >= weekAgoKey);
@@ -2460,8 +2589,12 @@ function buildSnsContextSnapshot() {
     palacesSummary: palaceLines.join("\n"),
     todaySlotsSummary: slotLines.join("\n"),
     remindersSummary: reminderLines.join("\n"),
+    coursesSummary: courseLines.join("\n"),
+    goalsSummary: goalLines.join("\n"),
     questsSummary: questLines.join("\n"),
     archivedQuestsSummary: archivedQuestLines.join("\n"),
+    memoriesSummary,
+    recentThreadsSummary: recentThreadLines.join("\n"),
     recentLogsSummary: recentLogLines.join("\n"),
     locationsSummary: locLines.join("\n"),
     statsSummary: statLines,
@@ -2614,51 +2747,142 @@ function autoResizeSnsInput(el) {
   el.style.overflowY = el.scrollHeight > maxH ? "auto" : "hidden";
 }
 
+function closeSnsOverlays() {
+  isSnsSidebarOpen = false;
+  isSnsMemoryOpen = false;
+}
+
+function openSnsSidebar(forceState) {
+  isSnsMemoryOpen = false;
+  isSnsSidebarOpen = typeof forceState === "boolean" ? forceState : !isSnsSidebarOpen;
+  renderSns();
+}
+
+function openSnsMemoryDrawer(forceState) {
+  isSnsSidebarOpen = false;
+  isSnsMemoryOpen = typeof forceState === "boolean" ? forceState : !isSnsMemoryOpen;
+  renderSns();
+}
+
 function renderSnsThreadsDrawer() {
   const activeThread = getActiveSnsThread();
-  const bounded = buildBoundedContextMessages(activeThread.messages);
-  const meter = document.getElementById("sns-ctx-meter");
-  if (meter) {
-    if (bounded.truncated) {
-      meter.textContent = `已自动截断 · ${bounded.sentCount}/${MAX_CONTEXT_MESSAGES} 条`;
-      meter.classList.add("is-trimmed");
+  const host = document.getElementById("sns-threads-list");
+  const memBadge = document.getElementById("sns-mem-badge");
+  const footDot = document.getElementById("sns-sidebar-dot");
+  const footModel = document.getElementById("sns-sidebar-model");
+
+  if (memBadge) memBadge.textContent = String(getNaviMemories().length);
+
+  const activeProfile = getActiveAIProfile();
+  const isReady = Boolean(activeProfile?.hasApiKey && activeProfile?.model);
+  if (footDot) footDot.classList.toggle("is-ready", isReady);
+  if (footModel) {
+    if (isReady) {
+      const shortModel = String(activeProfile.model || "").slice(0, 22);
+      footModel.textContent = shortModel;
     } else {
-      meter.textContent = `已带 ${bounded.sentCount}/${MAX_CONTEXT_MESSAGES} 条 · ${bounded.charCount} 字`;
-      meter.classList.remove("is-trimmed");
+      footModel.textContent = "未连接接口";
     }
   }
 
-  const ul = document.getElementById("sns-threads-list");
-  if (!ul) return;
-  ul.innerHTML = "";
+  if (!host) return;
+  host.innerHTML = "";
+
+  const todayKey = getBeijingNow().dateKey;
+  const weekAgoKey = shiftDateKey(todayKey, -6);
+  const groups = [
+    { label: "今天", items: [] },
+    { label: "近 7 天", items: [] },
+    { label: "更早", items: [] }
+  ];
+
   for (const th of snsThreadStore.threads) {
-    const isActive = th.id === activeThread.id;
-    const msgCount = (th.messages || []).filter((m) => !m.isError).length;
-    const dateTag = th.dateKey ? th.dateKey.slice(5) : "";
-    const li = document.createElement("li");
-    li.className = `sns-thread-item${isActive ? " is-active" : ""}`;
-    li.innerHTML = `
-      <button type="button" class="sns-thread-select">
-        <span class="sns-thread-title">${escapeHtml(th.title || "新对话")}</span>
-        <span class="sns-thread-meta">${escapeHtml(dateTag ? `${dateTag} · ` : "")}${msgCount}条</span>
-      </button>
-      <button type="button" class="sns-thread-del" aria-label="删除对话">×</button>
+    const dk = th.dateKey || todayKey;
+    if (dk >= todayKey) groups[0].items.push(th);
+    else if (dk >= weekAgoKey) groups[1].items.push(th);
+    else groups[2].items.push(th);
+  }
+
+  for (const g of groups) {
+    if (g.items.length === 0) continue;
+    const section = document.createElement("div");
+    section.innerHTML = `<div class="sns-thread-group-label">${escapeHtml(g.label)}</div>`;
+    const ul = document.createElement("ul");
+    ul.className = "sns-thread-group-list";
+
+    for (const th of g.items) {
+      const isActive = th.id === activeThread.id;
+      const li = document.createElement("li");
+      li.className = `sns-thread-row${isActive ? " is-active" : ""}`;
+      li.innerHTML = `
+        <button type="button" class="sns-thread-open">
+          <span class="sns-thread-title">${escapeHtml(th.title || "新对话")}</span>
+        </button>
+        <button type="button" class="sns-thread-del" aria-label="删除对话">×</button>
+      `;
+      li.querySelector(".sns-thread-open").addEventListener("click", () => {
+        snsThreadStore.activeThreadId = th.id;
+        saveSnsThreads(snsThreadStore);
+        closeSnsOverlays();
+        haptic("selection");
+        renderSns(true);
+      });
+      li.querySelector(".sns-thread-del").addEventListener("click", () => {
+        deleteSnsThread(th.id);
+      });
+      ul.appendChild(li);
+    }
+    section.appendChild(ul);
+    host.appendChild(section);
+  }
+}
+
+function renderSnsMemoryDrawer() {
+  const list = document.getElementById("sns-memories-list");
+  const countEl = document.getElementById("sns-mem-count");
+  const meterEl = document.getElementById("sns-mem-meter");
+  const memories = getNaviMemories();
+  if (countEl) countEl.textContent = `${memories.length} / ${MAX_NAVI_MEMORIES}`;
+  if (meterEl) {
+    const filled = Math.min(10, Math.ceil((memories.length / MAX_NAVI_MEMORIES) * 10));
+    meterEl.innerHTML = Array.from({ length: 10 }, (_, idx) => `<span class="sns-mem-seg${idx < filled ? " is-on" : ""}"></span>`).join("");
+  }
+  if (!list) return;
+  list.innerHTML = "";
+
+  if (memories.length === 0) {
+    list.innerHTML = `
+      <li class="sns-memory-empty">
+        <img src="./assets/landmarks/cafe-nightdesk.png" alt="" />
+        <span>聊天时随口告诉 Navi 你的习惯、近况或课程，会自动记在这里，跨对话不再重复解释。</span>
+      </li>
     `;
-    li.querySelector(".sns-thread-select").addEventListener("click", () => {
-      snsThreadStore.activeThreadId = th.id;
-      saveSnsThreads(snsThreadStore);
-      isSnsConfigOpen = false;
-      haptic("selection");
-      renderSns(true);
+    return;
+  }
+
+  for (const mem of memories) {
+    const li = document.createElement("li");
+    li.className = "sns-memory-item";
+    li.innerHTML = `
+      <span class="sns-memory-dot" aria-hidden="true"></span>
+      <span class="sns-memory-text">${escapeHtml(mem.text)}</span>
+      <button type="button" class="sns-memory-del" aria-label="删除记忆">×</button>
+    `;
+    li.querySelector(".sns-memory-del").addEventListener("click", () => {
+      appState.naviMemories = getNaviMemories().filter((m) => m.id !== mem.id);
+      saveState();
+      haptic("light");
+      renderSns();
     });
-    li.querySelector(".sns-thread-del").addEventListener("click", () => {
-      deleteSnsThread(th.id);
-    });
-    ul.appendChild(li);
+    list.appendChild(li);
   }
 }
 
 function startNewSnsThread() {
+  const prev = getActiveSnsThread();
+  if (prev && (prev.messages || []).length > 0) {
+    prev.digest = deriveThreadDigest(prev);
+  }
   const existingEmpty = snsThreadStore.threads.find((t) => (t.messages || []).length === 0);
   if (existingEmpty) {
     snsThreadStore.activeThreadId = existingEmpty.id;
@@ -2668,7 +2892,7 @@ function startNewSnsThread() {
     snsThreadStore.activeThreadId = fresh.id;
   }
   saveSnsThreads(snsThreadStore);
-  isSnsConfigOpen = false;
+  closeSnsOverlays();
   haptic("light");
   renderSns(true);
 }
@@ -2967,7 +3191,7 @@ function renderSettings() {
 function openSettingsView(fromView = "status", initialPage = "home") {
   settingsReturnView = fromView || "status";
   settingsPage = initialPage;
-  isSnsConfigOpen = false;
+  closeSnsOverlays();
   showSnsModelsPicker = false;
   const active = getActiveAIProfile();
   snsEditingProfileId = active?.id || null;
@@ -2975,11 +3199,6 @@ function openSettingsView(fromView = "status", initialPage = "home") {
   snsConfigStatusText = "";
   snsConfigStatusKind = "";
   switchView("settings");
-}
-
-function openSnsConfigPanel(forceState) {
-  isSnsConfigOpen = typeof forceState === "boolean" ? forceState : !isSnsConfigOpen;
-  renderSns();
 }
 
 function getProposalBadgeLabel(p) {
@@ -3139,7 +3358,38 @@ function renderSnsReviewVisualHtml(visual) {
   `;
 }
 
-function buildAiTurnElement({ lines, time, isError, isThinking, showAvatar = true, proposals = [], msgId = "", extraChips = [], visual = null, isOffline = false }) {
+function buildThinkingBlockEl(thinkingText, isLive, elapsedSec = "") {
+  const wrap = document.createElement("div");
+  wrap.className = `sns-thinking-wrap${isLive ? "" : " is-done"}`;
+  const hasTrace = Boolean(String(thinkingText || "").trim());
+  const labelText = isLive
+    ? `THINKING…${elapsedSec ? ` ${elapsedSec}s` : ""}`
+    : (hasTrace ? "思考过程 ›" : "");
+  if (!labelText) return null;
+
+  const btn = document.createElement("button");
+  btn.type = "button";
+  btn.className = "sns-thinking-toggle";
+  btn.innerHTML = `
+    <span class="sns-thinking-bars" aria-hidden="true"><i></i><i></i><i></i></span>
+    <span class="sns-thinking-label">${escapeHtml(labelText)}</span>
+  `;
+  wrap.appendChild(btn);
+
+  let bodyEl = null;
+  if (hasTrace) {
+    bodyEl = document.createElement("div");
+    bodyEl.className = `sns-thinking-body${isLive ? "" : " is-hidden"}`;
+    bodyEl.textContent = thinkingText;
+    wrap.appendChild(bodyEl);
+    btn.addEventListener("click", () => {
+      bodyEl.classList.toggle("is-hidden");
+    });
+  }
+  return wrap;
+}
+
+function buildAiTurnElement({ lines, time, isError, isThinking, showAvatar = true, proposals = [], msgId = "", extraChips = [], visual = null, isOffline = false, thinkingText = "", memoryEvents = [] }) {
   const turn = document.createElement("article");
   turn.className = "sns-turn sns-turn-ai";
 
@@ -3156,18 +3406,44 @@ function buildAiTurnElement({ lines, time, isError, isThinking, showAvatar = tru
 
     const bubble = document.createElement("div");
     bubble.className = `sns-bubble-ai${isError ? " is-error" : ""}${isThinking ? " is-thinking" : ""}`;
-    if (isError || isThinking) {
+    if (isError) {
       bubble.textContent = line;
+    } else if (isThinking) {
+      const tb = buildThinkingBlockEl(thinkingText, true, line);
+      if (tb) bubble.appendChild(tb);
     } else {
+      if (first && thinkingText) {
+        const tb = buildThinkingBlockEl(thinkingText, false);
+        if (tb) bubble.appendChild(tb);
+      }
       const visualHtml = first && visual ? renderSnsReviewVisualHtml(visual) : "";
       const offlineHtml = idx === lines.length - 1 && isOffline ? `<span class="sns-offline-tag">离线预览</span>` : "";
-      bubble.innerHTML = `${visualHtml}${renderSafeMarkdown(line)}${offlineHtml}`;
+      const contentHost = document.createElement("div");
+      contentHost.className = "sns-bubble-md";
+      contentHost.innerHTML = `${visualHtml}${renderSafeMarkdown(line)}${offlineHtml}`;
+      bubble.appendChild(contentHost);
     }
 
     row.appendChild(avatarSlot);
     row.appendChild(bubble);
     turn.appendChild(row);
   });
+
+  if (Array.isArray(memoryEvents) && memoryEvents.length > 0) {
+    const pill = document.createElement("button");
+    pill.type = "button";
+    pill.className = "sns-mem-pill";
+    const firstMem = memoryEvents[0];
+    const summary = memoryEvents.length === 1
+      ? `${firstMem.op === "remove" ? "已移除记忆" : "已记住"} · ${firstMem.text.slice(0, 16)}`
+      : `记忆已更新 · ${memoryEvents.length} 条`;
+    pill.innerHTML = `<svg viewBox="0 0 256 256" aria-hidden="true"><path fill="currentColor" d="M184,32H72A16,16,0,0,0,56,48V224a8,8,0,0,0,12.24,6.78L128,193.43l59.77,37.35A8,8,0,0,0,200,224V48A16,16,0,0,0,184,32Z"/></svg><span>${escapeHtml(summary)} ›</span>`;
+    pill.addEventListener("click", () => {
+      haptic("selection");
+      openSnsMemoryDrawer(true);
+    });
+    turn.appendChild(pill);
+  }
 
   if (proposals.length > 0 || extraChips.length > 0) {
     const chipRow = document.createElement("div");
@@ -3205,10 +3481,58 @@ function buildAiTurnElement({ lines, time, isError, isThinking, showAvatar = tru
   return turn;
 }
 
+function updateLiveStreamDom() {
+  const list = document.getElementById("sns-messages");
+  const liveTurn = list?.querySelector('[data-live-turn="1"]');
+  if (!liveTurn || !snsStreamState) return;
+  const bubble = liveTurn.querySelector(".sns-bubble-ai");
+  if (!bubble) return;
+
+  const visibleMd = stripHiddenTagsForStream(snsStreamState.rawContent);
+  const elapsed = ((Date.now() - snsStreamState.startedAt) / 1000).toFixed(1);
+
+  if (visibleMd) {
+    bubble.classList.remove("is-thinking");
+    let mdHost = bubble.querySelector(".sns-bubble-md");
+    if (!mdHost) {
+      bubble.innerHTML = "";
+      if (snsStreamState.thinkingText) {
+        const tb = buildThinkingBlockEl(snsStreamState.thinkingText, false);
+        if (tb) bubble.appendChild(tb);
+      }
+      mdHost = document.createElement("div");
+      mdHost.className = "sns-bubble-md";
+      bubble.appendChild(mdHost);
+    }
+    mdHost.innerHTML = renderSafeMarkdown(visibleMd);
+  } else {
+    bubble.classList.add("is-thinking");
+    const labelEl = bubble.querySelector(".sns-thinking-label");
+    if (labelEl) labelEl.textContent = `THINKING… ${elapsed}s`;
+    if (snsStreamState.thinkingText) {
+      let bodyEl = bubble.querySelector(".sns-thinking-body");
+      if (!bodyEl) {
+        const wrap = bubble.querySelector(".sns-thinking-wrap");
+        if (wrap) {
+          bodyEl = document.createElement("div");
+          bodyEl.className = "sns-thinking-body";
+          wrap.appendChild(bodyEl);
+        }
+      }
+      if (bodyEl) {
+        bodyEl.textContent = snsStreamState.thinkingText;
+        bodyEl.scrollTop = bodyEl.scrollHeight;
+      }
+    }
+  }
+  if (list) list.scrollTop = list.scrollHeight;
+}
+
 function renderSns(scrollToBottom = false) {
   const dot = document.getElementById("sns-online-dot");
-  const cfgBtn = document.getElementById("btn-sns-config");
-  const panel = document.getElementById("sns-config-panel");
+  const sidebar = document.getElementById("sns-sidebar");
+  const memDrawer = document.getElementById("sns-memory-drawer");
+  const backdrop = document.getElementById("sns-backdrop");
   const list = document.getElementById("sns-messages");
   const sendBtn = document.getElementById("btn-sns-send");
 
@@ -3217,14 +3541,23 @@ function renderSns(scrollToBottom = false) {
   const activeProfile = getActiveAIProfile();
   const isReady = Boolean(activeProfile?.hasApiKey && activeProfile?.model);
   if (dot) dot.classList.toggle("is-ready", isReady);
-  if (cfgBtn) cfgBtn.classList.toggle("is-open", isSnsConfigOpen);
-  if (panel) {
-    panel.classList.toggle("is-hidden", !isSnsConfigOpen);
-    if (isSnsConfigOpen) renderSnsThreadsDrawer();
+
+  const hasOverlay = isSnsSidebarOpen || isSnsMemoryOpen;
+  if (backdrop) backdrop.classList.toggle("is-hidden", !hasOverlay);
+  if (sidebar) {
+    sidebar.classList.toggle("is-open", isSnsSidebarOpen);
+    sidebar.setAttribute("aria-hidden", String(!isSnsSidebarOpen));
+    if (isSnsSidebarOpen) renderSnsThreadsDrawer();
+  }
+  if (memDrawer) {
+    memDrawer.classList.toggle("is-open", isSnsMemoryOpen);
+    memDrawer.setAttribute("aria-hidden", String(!isSnsMemoryOpen));
+    if (isSnsMemoryOpen) renderSnsMemoryDrawer();
   }
   if (sendBtn) {
-    sendBtn.disabled = isSnsBusy;
-    sendBtn.textContent = isSnsBusy ? "…" : "发送";
+    sendBtn.disabled = false;
+    sendBtn.classList.toggle("is-stop", isSnsBusy);
+    sendBtn.textContent = isSnsBusy ? "停止" : "发送";
   }
 
   const snapshot = buildSnsContextSnapshot();
@@ -3285,7 +3618,9 @@ function renderSns(scrollToBottom = false) {
           proposals: Array.isArray(msg.proposals) ? msg.proposals : [],
           msgId: msg.id,
           visual: msg.visual || null,
-          isOffline: Boolean(msg.isOffline)
+          isOffline: Boolean(msg.isOffline),
+          thinkingText: msg.thinkingText || "",
+          memoryEvents: Array.isArray(msg.memoryEvents) ? msg.memoryEvents : []
         }));
       }
       prevRole = msg.role;
@@ -3293,11 +3628,18 @@ function renderSns(scrollToBottom = false) {
   }
 
   if (isSnsBusy) {
-    list.appendChild(buildAiTurnElement({
-      lines: ["正在看你的日程…"],
+    const elapsed = snsStreamState ? ((Date.now() - snsStreamState.startedAt) / 1000).toFixed(1) : "0.0";
+    const liveTurn = buildAiTurnElement({
+      lines: [elapsed],
       isThinking: true,
+      thinkingText: snsStreamState?.thinkingText || "",
       showAvatar: messages[messages.length - 1]?.role !== "assistant"
-    }));
+    });
+    liveTurn.dataset.liveTurn = "1";
+    list.appendChild(liveTurn);
+    if (snsStreamState?.rawContent) {
+      updateLiveStreamDom();
+    }
   }
 
   if (scrollToBottom) {
@@ -3329,9 +3671,19 @@ function runSnsDemo(promptText, options = {}) {
     isOffline: Boolean(demo.isOffline),
     time: timeStr
   });
+  activeThread.digest = deriveThreadDigest(activeThread);
   persistActiveSnsThread();
   haptic("light");
   renderSns(true);
+}
+
+function stopSnsStreaming() {
+  if (!isSnsBusy || !snsStreamState) return;
+  try {
+    snsStreamState.cancelFn?.();
+  } catch {
+    // Ignore cancel errors
+  }
 }
 
 async function sendSnsMessage(rawText, options = {}) {
@@ -3344,7 +3696,7 @@ async function sendSnsMessage(rawText, options = {}) {
     return;
   }
   if (!activeProfile?.model) {
-    openSettingsView("sns");
+    openSettingsView("sns", "api-edit");
     snsConfigStatusText = "先点「检测可用模型」挑一个模型。";
     snsConfigStatusKind = "err";
     renderSettings();
@@ -3363,8 +3715,21 @@ async function sendSnsMessage(rawText, options = {}) {
   persistActiveSnsThread();
 
   isSnsBusy = true;
+  snsStreamState = {
+    rawContent: "",
+    thinkingText: "",
+    startedAt: Date.now(),
+    cancelFn: null,
+    timerId: null
+  };
   haptic("light");
   renderSns(true);
+
+  snsStreamState.timerId = setInterval(() => {
+    if (isSnsBusy && snsStreamState && !stripHiddenTagsForStream(snsStreamState.rawContent)) {
+      updateLiveStreamDom();
+    }
+  }, 150);
 
   const snapshot = buildSnsContextSnapshot();
   const systemPrompt = buildNaviSystemPrompt(snapshot);
@@ -3376,28 +3741,65 @@ async function sendSnsMessage(rawText, options = {}) {
     };
   }
 
-  const res = await aiClient.chat({
+  const streamHandle = aiClient.chatStream({
     systemPrompt,
-    messages: bounded.messages
+    messages: bounded.messages,
+    onDelta(contentDelta, thinkingDelta) {
+      if (!snsStreamState) return;
+      if (contentDelta) snsStreamState.rawContent += contentDelta;
+      if (thinkingDelta) snsStreamState.thinkingText += thinkingDelta;
+      updateLiveStreamDom();
+    }
   });
+  if (snsStreamState) snsStreamState.cancelFn = streamHandle.cancel;
 
+  const res = await streamHandle.promise;
+
+  const partialBeforeStop = snsStreamState ? stripHiddenTagsForStream(snsStreamState.rawContent).trim() : "";
+  const partialThinking = snsStreamState ? snsStreamState.thinkingText.trim() : "";
+  if (snsStreamState?.timerId) clearInterval(snsStreamState.timerId);
+  snsStreamState = null;
   isSnsBusy = false;
+
   const replyTime = formatBeijingHHMM(getBeijingNow());
   if (res.ok) {
+    let appliedMemEvents = [];
+    if (Array.isArray(res.memoryOps) && res.memoryOps.length > 0) {
+      const { nextMemories, applied } = applyMemoryOps(getNaviMemories(), res.memoryOps, getBeijingNow().dateKey);
+      if (applied.length > 0) {
+        appState.naviMemories = nextMemories;
+        appliedMemEvents = applied;
+        saveState();
+      }
+    }
     activeThread.messages.push({
       id: `a-${Date.now().toString(36)}`,
       role: "assistant",
       content: res.reply,
       proposals: res.proposals || [],
       visual: options.reviewVisual ? buildReviewVisualPayload() : null,
+      thinkingText: res.thinkingText || partialThinking,
+      memoryEvents: appliedMemEvents,
       time: replyTime
     });
+    activeThread.digest = deriveThreadDigest(activeThread);
     haptic("medium");
-  } else {
+  } else if (res.cancelled && partialBeforeStop) {
+    activeThread.messages.push({
+      id: `a-${Date.now().toString(36)}`,
+      role: "assistant",
+      content: partialBeforeStop,
+      proposals: [],
+      thinkingText: partialThinking,
+      time: replyTime
+    });
+    activeThread.digest = deriveThreadDigest(activeThread);
+    haptic("light");
+  } else if (!res.cancelled) {
     activeThread.messages.push({
       id: `e-${Date.now().toString(36)}`,
       role: "assistant",
-      content: res.error || "刚刚没连上，点右上角 Navi 检查下接口。",
+      content: res.error || "刚刚没连上，点左上侧栏检查下接口。",
       proposals: [],
       isError: true,
       time: replyTime
@@ -3409,7 +3811,7 @@ async function sendSnsMessage(rawText, options = {}) {
 }
 
 function triggerNaviPhaseReview(focusTitle = "") {
-  isSnsConfigOpen = false;
+  closeSnsOverlays();
   const current = getActiveSnsThread();
   if ((current.messages || []).length > 0) {
     startNewSnsThread();
@@ -3417,8 +3819,8 @@ function triggerNaviPhaseReview(focusTitle = "") {
   switchView("sns");
   const displayText = focusTitle ? `刚攻克「${focusTitle}」，做一次阶段复盘` : "做一次阶段复盘";
   const apiContent = focusTitle
-    ? `刚攻克完「${focusTitle}」，帮我结合近 7 天的行动足迹、五维变化、进行中的长期委托和接下来的考试倒计时，做一次轻松有鼓励感的阶段复盘，并只给我 1~2 个低认知负荷的下一步建议。`
-    : "帮我结合近 7 天的行动足迹、五维变化、进行中的长期委托和接下来的考试倒计时，做一次本周阶段复盘，总结我做到了哪些推进，再只给 1~2 个低认知负荷的下一步建议。";
+    ? `刚攻克完「${focusTitle}」，帮我结合近 7 天的行动足迹、五维变化、在学课程、个人目标和接下来的考试倒计时，做一次轻松有鼓励感的阶段复盘，并只给我 1~2 个低认知负荷的下一步建议。`
+    : "帮我结合近 7 天的行动足迹、五维变化、在学课程、个人目标和接下来的考试倒计时，做一次本周阶段复盘，总结我做到了哪些推进，再只给 1~2 个低认知负荷的下一步建议。";
   sendSnsMessage(displayText, { apiContent, reviewVisual: true });
 }
 
@@ -3591,7 +3993,14 @@ function bindEvents() {
     showArchivedQuests = !showArchivedQuests;
     renderStatus();
   });
-  document.getElementById("btn-new-quest").addEventListener("click", openNewQuestEditor);
+  document.getElementById("btn-new-course").addEventListener("click", () => openNewQuestEditor("course"));
+  document.getElementById("btn-new-quest").addEventListener("click", () => openNewQuestEditor("goal"));
+  document.querySelectorAll("#edit-quest-kind .quest-kind-btn").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      editDraftKind = btn.dataset.kind === "course" ? "course" : "goal";
+      syncQuestKindButtons();
+    });
+  });
   document.getElementById("btn-quest-back").addEventListener("click", () => {
     isEditingQuest = false;
     isCreatingQuest = false;
@@ -3693,10 +4102,51 @@ function bindEvents() {
     renderSettings();
   });
 
-  // SNS lightweight Threads Drawer events
-  document.getElementById("btn-sns-config").addEventListener("click", () => {
+  // SNS Full-Height Sidebar & Navi Memory Drawer events
+  document.getElementById("btn-sns-drawer").addEventListener("click", () => {
     haptic("selection");
-    openSnsConfigPanel();
+    openSnsSidebar();
+  });
+
+  document.getElementById("btn-sns-memory").addEventListener("click", () => {
+    haptic("selection");
+    openSnsMemoryDrawer();
+  });
+
+  document.getElementById("btn-sns-open-memory").addEventListener("click", () => {
+    haptic("selection");
+    openSnsMemoryDrawer(true);
+  });
+
+  document.getElementById("btn-close-sns-sidebar").addEventListener("click", () => {
+    haptic("light");
+    closeSnsOverlays();
+    renderSns();
+  });
+
+  document.getElementById("btn-close-sns-memory").addEventListener("click", () => {
+    haptic("light");
+    closeSnsOverlays();
+    renderSns();
+  });
+
+  document.getElementById("sns-backdrop").addEventListener("click", () => {
+    closeSnsOverlays();
+    renderSns();
+  });
+
+  document.getElementById("sns-memory-form").addEventListener("submit", (ev) => {
+    ev.preventDefault();
+    const inp = document.getElementById("input-sns-memory");
+    const val = String(inp?.value || "").trim();
+    if (!val) return;
+    const { nextMemories, applied } = applyMemoryOps(getNaviMemories(), [{ op: "add", text: val }], getBeijingNow().dateKey);
+    appState.naviMemories = nextMemories;
+    saveState();
+    inp.value = "";
+    haptic("medium");
+    if (applied.length) showToast("已记住", val.slice(0, 18));
+    renderSns();
   });
 
   document.getElementById("btn-sns-open-settings").addEventListener("click", () => {
@@ -3965,6 +4415,10 @@ function bindEvents() {
 
   document.getElementById("sns-composer-form").addEventListener("submit", (ev) => {
     ev.preventDefault();
+    if (isSnsBusy) {
+      stopSnsStreaming();
+      return;
+    }
     const input = document.getElementById("sns-input");
     const val = input.value.trim();
     if (!val) return;
