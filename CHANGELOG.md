@@ -2,6 +2,13 @@
 
 本项目采用 [Semantic Versioning](https://semver.org/) 语义化版本管理与小步 Conventional Commits 提交规范。
 
+## [1.3.1] - 2026-12-16
+
+### Changed
+- **对话栏选中态重做**：弃用暗灰红边矩形，改为 P5 原生**纯白斜切纸条 + 绯红 `▸` 指针 + 纯黑粗字**，并清理遗留旧样式避免字色被覆盖。
+- **去除课程瓦片发闷暗红底**：将课程瓦片底栏改为高对比**纯白底黑字 + 绯红箭头**，配顶部独立 4px 绯红进度细线。
+- **精简英文视觉标题**：采用 `Anton` 粗体英文标题统一 `COURSE`、`GOALS`、`LOG`、`CHATS`、`TODAY / 7 DAYS / EARLIER`、`MEMORY` 视觉节奏，并写入 [DESIGN.md](./DESIGN.md) 规范。
+
 ## [1.3.0] - 2026-12-16
 
 Navi 2.0 全面升级（真流式加速 + `THINKING…` + ChatGPT 式本地记忆引擎 + 全高侧滑会话栏）与 Gradescope 风格 P5 两列课程面板，并经 `claude-sonnet-5-5-medium` 与 `gpt-6.3-astra` 双模型只读 UI 评审打磨。
