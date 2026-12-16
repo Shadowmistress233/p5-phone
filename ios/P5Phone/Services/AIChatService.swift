@@ -3,6 +3,13 @@ import Security
 
 @MainActor
 final class AIChatService {
+    struct StreamChatResult {
+        let rawReply: String
+        let thinkingText: String
+        let model: String
+        let latencyMs: Int
+    }
+
     private enum Provider: String, Codable {
         case openai, gemini
 
@@ -285,6 +292,159 @@ final class AIChatService {
         }
     }
 
+    func chatStream(
+        systemPrompt: String,
+        messages: [[String: String]],
+        onDelta: @escaping @Sendable (_ contentDelta: String, _ thinkingDelta: String) -> Void
+    ) async throws -> StreamChatResult {
+        let start = DispatchTime.now().uptimeNanoseconds
+        let profile = try profile(id: nil)
+        try requireModel(profile)
+        let key = try requiredApiKey(profileId: profile.id)
+        let request = try completionRequest(
+            profile, key: key, systemPrompt: systemPrompt, messages: messages, test: false, stream: true
+        )
+
+        var reply = ""
+        var thinking = ""
+        var model = profile.model
+        var pendingContent = ""
+        var pendingThinking = ""
+        let encodedKeys = [CharacterSet.alphanumerics,
+                           CharacterSet.alphanumerics.union(CharacterSet(charactersIn: "-._~"))]
+            .compactMap { key.addingPercentEncoding(withAllowedCharacters: $0) }
+            .filter { $0 != key }
+
+        let keyLength = encodedKeys.reduce(key.count) { max($0, $1.count) }
+
+        func emit(_ content: String, _ thought: String) {
+            reply += content
+            thinking += thought
+            if !content.isEmpty || !thought.isEmpty { onDelta(content, thought) }
+        }
+
+        // Hold a trailing partial credential until the next chunk can confirm it.
+        func safeDelta(_ delta: String, pending: inout String) -> String {
+            let text = redact(pending + delta, key: key)
+            pending = ""
+            let limit = min(text.count, keyLength - 1)
+            if limit > 0 {
+                for length in (1...limit).reversed() {
+                    let suffix = String(text.suffix(length))
+                    if key.hasPrefix(suffix) || encodedKeys.contains(where: {
+                        $0.lowercased().hasPrefix(suffix.lowercased())
+                    }) {
+                        pending = suffix
+                        return String(text.dropLast(length))
+                    }
+                }
+            }
+            return text
+        }
+
+        func consume(_ object: [String: Any], streaming: Bool) throws {
+            if object["error"] is [String: Any] {
+                throw httpError(200, json: object, key: key)
+            }
+            let chunk = streamChunk(object, provider: profile.provider, streaming: streaming)
+            if let reportedModel = chunk.model { model = reportedModel }
+            if streaming {
+                let content = safeDelta(chunk.content, pending: &pendingContent)
+                let thought = safeDelta(chunk.thinking, pending: &pendingThinking)
+                emit(content, thought)
+            } else {
+                emit(redact(chunk.content, key: key), redact(chunk.thinking, key: key))
+            }
+        }
+
+        do {
+            try Task.checkCancellation()
+            let (bytes, response) = try await session.bytes(for: request, delegate: redirectGuard)
+            defer { bytes.task.cancel() }
+            guard let http = response as? HTTPURLResponse else {
+                throw ServiceError("AI 服务返回了无效响应。")
+            }
+            guard (200..<300).contains(http.statusCode) else {
+                var body = Data()
+                for try await byte in bytes {
+                    body.append(byte)
+                    if body.count == 8192 { break }
+                }
+                let object = (try? JSONSerialization.jsonObject(with: body)) as? [String: Any]
+                throw httpError(http.statusCode, json: object, key: key)
+            }
+
+            var fallback: String?
+            var sawData = false
+            for try await line in bytes.lines {
+                try Task.checkCancellation()
+                if fallback != nil {
+                    fallback?.append("\n" + line)
+                    continue
+                }
+                let trimmed = line.trimmingCharacters(in: .whitespacesAndNewlines)
+                if trimmed.isEmpty || trimmed.hasPrefix(":") { continue }
+                if !sawData, trimmed.hasPrefix("{") || trimmed.hasPrefix("[") {
+                    fallback = line
+                    continue
+                }
+                guard trimmed.hasPrefix("data:") else { continue }
+                sawData = true
+                let payload = trimmed.dropFirst(5).trimmingCharacters(in: .whitespaces)
+                if payload == "[DONE]" { break }
+                if let object = (try? JSONSerialization.jsonObject(with: Data(payload.utf8))) as? [String: Any] {
+                    try consume(object, streaming: true)
+                }
+            }
+            try Task.checkCancellation()
+            if let fallback {
+                let object = (try? JSONSerialization.jsonObject(with: Data(fallback.utf8))) as? [String: Any]
+                guard let object else { throw ServiceError("AI 服务返回了无效响应。") }
+                try consume(object, streaming: false)
+            }
+            emit(pendingContent, pendingThinking)
+            guard nonEmpty(reply) != nil || nonEmpty(thinking) != nil else {
+                throw ServiceError("AI 服务未返回可用的回复，请检查模型设置或重试。")
+            }
+            return StreamChatResult(
+                rawReply: reply, thinkingText: thinking,
+                model: redact(model, key: key),
+                latencyMs: Int((DispatchTime.now().uptimeNanoseconds - start) / 1_000_000)
+            )
+        } catch {
+            try Task.checkCancellation()
+            if error is CancellationError || (error as? URLError)?.code == .cancelled {
+                throw CancellationError()
+            }
+            if let error = error as? URLError { throw connectionError(error) }
+            throw ServiceError(redact(error.localizedDescription, key: key))
+        }
+    }
+
+    private func streamChunk(_ object: [String: Any], provider: Provider, streaming: Bool)
+        -> (content: String, thinking: String, model: String?) {
+        func text(_ value: Any?) -> String? {
+            (value as? String) ?? joinedText(value)
+        }
+
+        switch provider {
+        case .openai:
+            let choices = object["choices"] as? [[String: Any]]
+            let choice = choices?.first
+            let message = choice?[streaming ? "delta" : "message"] as? [String: Any]
+            let thinking = ["reasoning_content", "thinking", "reasoning"]
+                .compactMap { text(message?[$0]) }.first { !$0.isEmpty } ?? ""
+            return (text(message?["content"]) ?? "", thinking, nonEmpty(object["model"]))
+        case .gemini:
+            let candidates = object["candidates"] as? [[String: Any]]
+            let content = candidates?.first?["content"] as? [String: Any]
+            let parts = content?["parts"] as? [[String: Any]] ?? []
+            let reply = joinedText(parts.filter { $0["thought"] as? Bool != true }) ?? ""
+            let thinking = joinedText(parts.filter { $0["thought"] as? Bool == true }) ?? ""
+            return (reply, thinking, nonEmpty(object["modelVersion"]))
+        }
+    }
+
     private func requireModel(_ profile: Profile) throws {
         guard !profile.model.isEmpty else { throw ServiceError("请先检测并选择一个模型。") }
     }
@@ -348,7 +508,7 @@ final class AIChatService {
         return components
     }
 
-    private func endpoint(_ profile: Profile, models: Bool = false) throws -> URL {
+    private func endpoint(_ profile: Profile, models: Bool = false, stream: Bool = false) throws -> URL {
         let baseUrl = profile.baseUrl.isEmpty ? profile.provider.baseUrl : profile.baseUrl
         var components = try urlComponents(baseUrl, provider: profile.provider)
         var path = components.percentEncodedPath
@@ -377,7 +537,12 @@ final class AIChatService {
                 guard !model.isEmpty, let encoded = model.addingPercentEncoding(withAllowedCharacters: allowed) else {
                     throw ServiceError("Gemini 模型名称无效。")
                 }
-                path += "/\(encoded):generateContent"
+                path += "/\(encoded):" + (stream ? "streamGenerateContent" : "generateContent")
+                if stream {
+                    var query = (components.queryItems ?? []).filter { $0.name != "alt" }
+                    query.append(URLQueryItem(name: "alt", value: "sse"))
+                    components.queryItems = query
+                }
             }
         }
         components.percentEncodedPath = path
@@ -388,38 +553,7 @@ final class AIChatService {
     private func completion(
         _ config: Profile, key: String, systemPrompt: String, messages: [[String: String]], test: Bool
     ) async throws -> String {
-        var request = URLRequest(url: try endpoint(config), timeoutInterval: 45)
-        request.httpMethod = "POST"
-        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
-
-        authorize(&request, provider: config.provider, key: key)
-
-        var body: [String: Any]
-        switch config.provider {
-        case .openai:
-            body = [
-                "model": config.model, "temperature": 0.6,
-                "messages": [["role": "system", "content": systemPrompt]] + messages
-            ]
-            if test { body["max_tokens"] = 8 }
-        case .gemini:
-            var generation: [String: Any] = ["temperature": 0.6]
-            if test {
-                generation["maxOutputTokens"] = 8
-            } else {
-                generation["responseMimeType"] = "application/json"
-            }
-            body = [
-                "systemInstruction": ["parts": [["text": systemPrompt]]],
-                "contents": messages.map { message -> [String: Any] in
-                    ["role": message["role"] == "assistant" ? "model" : "user",
-                     "parts": [["text": message["content"] ?? ""]]]
-                },
-                "generationConfig": generation
-            ]
-        }
-        request.httpBody = try JSONSerialization.data(withJSONObject: body)
-
+        let request = try completionRequest(config, key: key, systemPrompt: systemPrompt, messages: messages, test: test)
         let json = try await responseObject(for: request, key: key)
         let text: String?
         switch config.provider {
@@ -443,6 +577,46 @@ final class AIChatService {
         throw ServiceError("AI 服务未返回可用的回复，请检查模型设置或重试。")
     }
 
+    private func completionRequest(
+        _ config: Profile, key: String, systemPrompt: String, messages: [[String: String]],
+        test: Bool, stream: Bool = false
+    ) throws -> URLRequest {
+        var request = URLRequest(url: try endpoint(config, stream: stream), timeoutInterval: 45)
+        request.httpMethod = "POST"
+        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+
+        if stream { request.setValue("text/event-stream, application/json", forHTTPHeaderField: "Accept") }
+        authorize(&request, provider: config.provider, key: key)
+
+        var body: [String: Any]
+        switch config.provider {
+        case .openai:
+            body = [
+                "model": config.model, "temperature": 0.6,
+                "messages": [["role": "system", "content": systemPrompt]] + messages
+            ]
+            if test { body["max_tokens"] = 8 }
+            if stream { body["stream"] = true }
+        case .gemini:
+            var generation: [String: Any] = ["temperature": 0.6]
+            if test {
+                generation["maxOutputTokens"] = 8
+            } else if !stream {
+                generation["responseMimeType"] = "application/json"
+            }
+            body = [
+                "systemInstruction": ["parts": [["text": systemPrompt]]],
+                "contents": messages.map { message -> [String: Any] in
+                    ["role": message["role"] == "assistant" ? "model" : "user",
+                     "parts": [["text": message["content"] ?? ""]]]
+                },
+                "generationConfig": generation
+            ]
+        }
+        request.httpBody = try JSONSerialization.data(withJSONObject: body)
+        return request
+    }
+
     private func authorize(_ request: inout URLRequest, provider: Provider, key: String) {
         switch provider {
         case .openai: request.setValue("Bearer \(key)", forHTTPHeaderField: "Authorization")
@@ -456,15 +630,7 @@ final class AIChatService {
         do {
             (data, response) = try await session.data(for: request, delegate: redirectGuard)
         } catch let error as URLError {
-            switch error.code {
-            case .timedOut: throw ServiceError("AI 请求超时，请稍后重试。")
-            case .notConnectedToInternet, .networkConnectionLost:
-                throw ServiceError("网络连接已断开，请检查网络后重试。")
-            case .badURL, .unsupportedURL: throw ServiceError("API 地址无效。")
-            case .appTransportSecurityRequiresSecureConnection:
-                throw ServiceError("iOS 阻止了不安全的 HTTP 连接，请使用 HTTPS 地址。")
-            default: throw ServiceError("无法连接 AI 服务，请检查网络和 API 地址。")
-            }
+            throw connectionError(error)
         } catch {
             throw ServiceError("无法连接 AI 服务，请检查网络和 API 地址。")
         }
@@ -478,6 +644,18 @@ final class AIChatService {
         }
 
         return json
+    }
+
+    private func connectionError(_ error: URLError) -> ServiceError {
+        switch error.code {
+        case .timedOut: return ServiceError("AI 请求超时，请稍后重试。")
+        case .notConnectedToInternet, .networkConnectionLost:
+            return ServiceError("网络连接已断开，请检查网络后重试。")
+        case .badURL, .unsupportedURL: return ServiceError("API 地址无效。")
+        case .appTransportSecurityRequiresSecureConnection:
+            return ServiceError("iOS 阻止了不安全的 HTTP 连接，请使用 HTTPS 地址。")
+        default: return ServiceError("无法连接 AI 服务，请检查网络和 API 地址。")
+        }
     }
 
     private func joinedText(_ value: Any?) -> String? {
