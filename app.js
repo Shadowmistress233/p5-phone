@@ -1790,7 +1790,7 @@ function renderStatus() {
         <div class="course-tile-foot">
           <div class="course-tile-bar-track"><span class="course-tile-bar" style="width:${pct}%"></span></div>
           <span>${done} / ${total} 项</span>
-          <span>›</span>
+          <span class="course-tile-foot-arrow">›</span>
         </div>
       `;
       tile.addEventListener("click", () => {
@@ -2791,9 +2791,9 @@ function renderSnsThreadsDrawer() {
   const todayKey = getBeijingNow().dateKey;
   const weekAgoKey = shiftDateKey(todayKey, -6);
   const groups = [
-    { label: "今天", items: [] },
-    { label: "近 7 天", items: [] },
-    { label: "更早", items: [] }
+    { label: "TODAY", items: [] },
+    { label: "7 DAYS", items: [] },
+    { label: "EARLIER", items: [] }
   ];
 
   for (const th of snsThreadStore.threads) {
@@ -2816,6 +2816,7 @@ function renderSnsThreadsDrawer() {
       li.className = `sns-thread-row${isActive ? " is-active" : ""}`;
       li.innerHTML = `
         <button type="button" class="sns-thread-open">
+          <span class="sns-thread-ptr" aria-hidden="true"></span>
           <span class="sns-thread-title">${escapeHtml(th.title || "新对话")}</span>
         </button>
         <button type="button" class="sns-thread-del" aria-label="删除对话">×</button>
