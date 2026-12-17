@@ -181,24 +181,28 @@
 
       <!-- Full-Height Left Slide-Over Conversation Sidebar (Dark + Subtle Tokyo Sakura) -->
       <aside id="sns-sidebar" class="sns-sidebar" aria-hidden="true" aria-label="对话管理">
-        <!-- Subtle Tokyo night sakura motif (3 blossoms + tiny drifting petals in crimson opacity 0.11-0.22) -->
+        <!-- Subtle Tokyo night sakura motif (authentic 5-petal notched sakura blossoms in crimson opacity 0.11-0.22) -->
         <svg class="sns-sidebar-bg" viewBox="0 0 320 820" preserveAspectRatio="xMidYMid slice" aria-hidden="true">
-          <!-- Top-right blossom (140px) -->
-          <g transform="translate(262, 92) rotate(18) scale(2.15)" fill="#E60012" opacity="0.14">
-            <path d="M0,-30 C9,-27 14,-14 5,-4 C16,-13 28,-6 26,6 C22,17 9,15 4,6 C11,17 4,30 -7,26 C-17,22 -15,9 -6,4 C-17,11 -28,2 -24,-9 C-20,-19 -9,-15 -4,-6 C-11,-17 -8,-28 0,-30 Z"/>
-          </g>
-          <!-- Mid-right blossom (90px) -->
-          <g transform="translate(268, 424) rotate(-24) scale(1.42)" fill="#E60012" opacity="0.11">
-            <path d="M0,-30 C9,-27 14,-14 5,-4 C16,-13 28,-6 26,6 C22,17 9,15 4,6 C11,17 4,30 -7,26 C-17,22 -15,9 -6,4 C-17,11 -28,2 -24,-9 C-20,-19 -9,-15 -4,-6 C-11,-17 -8,-28 0,-30 Z"/>
-          </g>
-          <!-- Lower-left blossom (56px) -->
-          <g transform="translate(56, 656) rotate(32) scale(0.92)" fill="#E60012" opacity="0.15">
-            <path d="M0,-30 C9,-27 14,-14 5,-4 C16,-13 28,-6 26,6 C22,17 9,15 4,6 C11,17 4,30 -7,26 C-17,22 -15,9 -6,4 C-17,11 -28,2 -24,-9 C-20,-19 -9,-15 -4,-6 C-11,-17 -8,-28 0,-30 Z"/>
-          </g>
+          <defs>
+            <!-- Single authentic notched sakura petal pointing up, repeated 5x at 72deg intervals -->
+            <g id="p5-sakura-5">
+              <path d="M0,-4 C-6,-12 -11,-24 -6,-31 C-3,-34 -1,-31 0,-27 C1,-31 3,-34 6,-31 C11,-24 6,-12 0,-4 Z"/>
+              <path d="M0,-4 C-6,-12 -11,-24 -6,-31 C-3,-34 -1,-31 0,-27 C1,-31 3,-34 6,-31 C11,-24 6,-12 0,-4 Z" transform="rotate(72)"/>
+              <path d="M0,-4 C-6,-12 -11,-24 -6,-31 C-3,-34 -1,-31 0,-27 C1,-31 3,-34 6,-31 C11,-24 6,-12 0,-4 Z" transform="rotate(144)"/>
+              <path d="M0,-4 C-6,-12 -11,-24 -6,-31 C-3,-34 -1,-31 0,-27 C1,-31 3,-34 6,-31 C11,-24 6,-12 0,-4 Z" transform="rotate(216)"/>
+              <path d="M0,-4 C-6,-12 -11,-24 -6,-31 C-3,-34 -1,-31 0,-27 C1,-31 3,-34 6,-31 C11,-24 6,-12 0,-4 Z" transform="rotate(288)"/>
+            </g>
+          </defs>
+          <!-- Top-right sakura (140px) -->
+          <use href="#p5-sakura-5" transform="translate(260, 96) rotate(16) scale(2.05)" fill="#E60012" opacity="0.16"/>
+          <!-- Mid-right sakura (90px) -->
+          <use href="#p5-sakura-5" transform="translate(268, 434) rotate(-22) scale(1.32)" fill="#E60012" opacity="0.13"/>
+          <!-- Lower-left sakura (56px) -->
+          <use href="#p5-sakura-5" transform="translate(58, 654) rotate(30) scale(0.86)" fill="#E60012" opacity="0.16"/>
           <!-- 5 restrained drifting petals & tiny dots -->
           <g fill="#E60012" opacity="0.22">
-            <ellipse cx="148" cy="212" rx="7" ry="3.5" transform="rotate(-28 148 212)"/>
-            <ellipse cx="64" cy="488" rx="8" ry="4" transform="rotate(24 64 488)"/>
+            <path d="M0,0 C-3,-4 -5,-10 -2,-13 C-1,-14 0,-12 0,-11 C0,-12 1,-14 2,-13 C5,-10 3,-4 0,0 Z" transform="translate(152, 224) rotate(-32)"/>
+            <path d="M0,0 C-3,-4 -5,-10 -2,-13 C-1,-14 0,-12 0,-11 C0,-12 1,-14 2,-13 C5,-10 3,-4 0,0 Z" transform="translate(68, 496) rotate(28) scale(1.1)"/>
             <circle cx="218" cy="574" r="2.5"/>
             <circle cx="96" cy="708" r="2"/>
             <circle cx="252" cy="692" r="2.5"/>
