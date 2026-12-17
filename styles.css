@@ -111,15 +111,15 @@ a {
   display: flex;
   flex-direction: column;
   align-items: center;
-  gap: 0;
-  padding: 0 12px;
+  gap: 2px;
+  padding: 0 22px;
   margin-top: -2px;
   width: 100%;
   transition: transform 0.14s ease, opacity 0.14s ease;
 }
 
 .today-mission-brush:active {
-  transform: scale(0.98);
+  transform: scale(0.985);
   opacity: 0.85;
 }
 
@@ -128,41 +128,26 @@ a {
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  max-width: 100%;
+  width: 100%;
+  max-width: 340px;
 }
 
 .brush-stroke-top {
-  width: min(334px, 94%);
-  min-height: 54px;
-  padding: 12px 34px 13px;
-  transform: rotate(-1.2deg);
-  z-index: 2;
+  padding: 10px 20px 10px;
 }
 
 .brush-stroke-sub {
-  width: min(292px, 82%);
-  min-height: 44px;
-  padding: 9px 30px 10px;
-  margin-top: -12px;
-  margin-left: 12px;
-  transform: rotate(0.8deg);
-  z-index: 1;
+  max-width: 326px;
+  padding: 8px 18px 9px;
 }
 
-.brush-stroke-img {
+.brush-stroke-svg {
   position: absolute;
   inset: 0;
   width: 100%;
   height: 100%;
-  object-fit: fill;
   pointer-events: none;
   z-index: 0;
-  user-select: none;
-}
-
-.brush-stroke-img-sub {
-  transform: scaleX(-1);
-  opacity: 0.72;
 }
 
 .brush-stroke-text,
@@ -176,9 +161,9 @@ a {
 }
 
 .brush-stroke-text {
-  font-size: 15px;
+  font-size: 16px;
   font-weight: 700;
-  letter-spacing: 0.05em;
+  letter-spacing: 0.04em;
   color: #FFFFFF;
 }
 
@@ -189,10 +174,10 @@ a {
 }
 
 .brush-stroke-sub-text {
-  font-size: 13px;
+  font-size: 14px;
   font-weight: 600;
   letter-spacing: 0.04em;
-  color: rgba(255, 255, 255, 0.78);
+  color: rgba(255, 255, 255, 0.88);
 }
 
 .today-hero {
@@ -3181,45 +3166,6 @@ a {
   flex-direction: column;
   gap: 24px;
   flex: 1;
-}
-
-/* Authentic P5 Ransom-Note Collage "CoNfIg" Art Lockup (GPT generated, strict 3-color) */
-.p5-collage-head {
-  display: flex;
-  align-items: flex-end;
-  justify-content: space-between;
-  gap: 12px;
-  padding: 2px 0 4px;
-}
-
-.p5-collage-title {
-  margin: 0;
-  line-height: 0;
-  flex: 1;
-  min-width: 0;
-}
-
-.p5-collage-img {
-  display: block;
-  width: min(260px, 100%);
-  height: auto;
-  transform: rotate(-2deg);
-  transform-origin: left center;
-  user-select: none;
-  pointer-events: none;
-}
-
-.p5-collage-sub {
-  font-size: 12px;
-  font-weight: 700;
-  letter-spacing: 0.1em;
-  color: #0B0B0F;
-  background: #F5F5F0;
-  padding: 4px 10px;
-  transform: rotate(-2deg);
-  clip-path: polygon(4% 0, 100% 0, 96% 100%, 0 100%);
-  flex-shrink: 0;
-  margin-bottom: 4px;
 }
 
 .settings-sub-title {

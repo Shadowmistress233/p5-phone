@@ -48,14 +48,18 @@
         </div>
       </header>
 
-      <!-- P5 Hand-Brushed Dry-Ink Mission Banner (strict monochrome B&W, GPT sumi brush art) -->
+      <!-- P5R Original Flat-Ink Mission Banner (faithful to P5R student-life objective strokes) -->
       <button type="button" id="today-mission-brush" class="today-mission-brush" aria-label="当前主线目标">
         <span class="brush-stroke-row brush-stroke-top">
-          <img class="brush-stroke-img" src="./assets/today-brush-ink.png" alt="" aria-hidden="true" />
+          <svg class="brush-stroke-svg" viewBox="0 0 360 44" preserveAspectRatio="none" aria-hidden="true">
+            <path d="M5,3 L346,5 L342,9 L355,11 L349,17 L357,21 L347,26 L353,33 L344,39 L10,41 L14,35 L3,31 L9,24 L2,17 L11,11 Z" fill="#171720"/>
+          </svg>
           <span class="brush-stroke-text"><span class="brush-bracket">『</span><span id="mission-main-text">认真地度过学生生活</span><span class="brush-bracket">』</span></span>
         </span>
         <span class="brush-stroke-row brush-stroke-sub">
-          <img class="brush-stroke-img brush-stroke-img-sub" src="./assets/today-brush-ink.png" alt="" aria-hidden="true" />
+          <svg class="brush-stroke-svg" viewBox="0 0 340 40" preserveAspectRatio="none" aria-hidden="true">
+            <path d="M8,3 L332,2 L326,8 L338,12 L331,19 L336,26 L325,31 L330,36 L12,38 L4,32 L11,25 L3,18 L12,11 Z" fill="#14141C"/>
+          </svg>
           <span id="mission-sub-text" class="brush-stroke-sub-text">挑一件小事推进，然后安心放松</span>
         </span>
       </button>
@@ -341,12 +345,7 @@
 
       <!-- LEVEL 1: P5 SYSTEM MAIN MENU -->
       <div id="settings-home" class="settings-pane">
-        <div class="p5-collage-head">
-          <h1 class="p5-collage-title" aria-label="设置 CONFIG">
-            <img class="p5-collage-img" src="./assets/config-collage.png" alt="CoNfIg" />
-          </h1>
-          <span class="p5-collage-sub">系统设置</span>
-        </div>
+        <h1 class="giant-title">设置</h1>
         <nav class="sys-menu-list" aria-label="设置菜单">
           <button type="button" id="sys-go-api" class="sys-menu-item">
             <span class="sys-menu-left">
