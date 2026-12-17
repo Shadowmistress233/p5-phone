@@ -916,10 +916,9 @@ a {
   font-size: 14px;
   font-weight: 700;
   letter-spacing: 0.06em;
-  color: var(--fg);
+  color: var(--yellow);
   background: var(--bg);
   padding: 6px 14px;
-  border-left: 4px solid var(--yellow);
   clip-path: polygon(6% 0%, 100% 0%, 94% 100%, 0% 100%);
 }
 
@@ -2663,7 +2662,8 @@ a {
 }
 
 .sns-new-cta {
-  width: 100%;
+  width: calc(100% - 6px);
+  margin-left: 2px;
   padding: 11px 16px;
   font-size: 15px;
   font-weight: 700;
@@ -2671,13 +2671,12 @@ a {
   color: #0B0B0F;
   border: 2.5px solid #0B0B0F;
   box-shadow: 4px 4px 0 #0B0B0F;
-  clip-path: polygon(0 0, 100% 0, 96.5% 100%, 0 100%);
-  transform: rotate(-0.8deg);
+  transform: rotate(-0.8deg) skewX(-6deg);
 }
 
 .sns-new-cta:active {
   background: var(--yellow);
-  transform: rotate(-0.8deg) translate(2px, 2px);
+  transform: rotate(-0.8deg) skewX(-6deg) translate(2px, 2px);
   box-shadow: 2px 2px 0 #0B0B0F;
 }
 
@@ -2800,9 +2799,9 @@ a {
   width: 50px;
   height: 44px;
   flex-shrink: 0;
-  background: #FFFFFF;
+  background: #0B0B0F;
   border: 3px solid #0B0B0F;
-  padding: 2px;
+  padding: 0;
   transform: rotate(-4deg) skewX(-6deg);
   box-shadow: 2px 2px 0 #0B0B0F;
   overflow: hidden;
@@ -2812,8 +2811,9 @@ a {
   width: 100%;
   height: 100%;
   object-fit: cover;
+  transform: scale(1.16);
   display: block;
-  background: #14141D;
+  background: #0B0B0F;
 }
 
 .sns-thread-bar {
