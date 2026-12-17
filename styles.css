@@ -4113,3 +4113,33 @@ a {
   background: var(--red);
   transform: skewX(-24deg);
 }
+
+/* Native Dot inbox */
+.dot-link {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 17px;
+  font-weight: 900;
+  min-height: 42px;
+}
+.dot-count:not(:empty) {
+  padding: 2px 6px;
+  background: var(--red);
+  color: white;
+  font: 900 12px/1.2 var(--font-sans);
+  transform: rotate(-5deg);
+}
+.dot-count:empty { display: none; }
+.nav-item .dot-count { position: absolute; right: -4px; top: -5px; }
+.dot-hero { display: flex; gap: 18px; align-items: center; margin: 20px 0; }
+.dot-hero img { width: 27%; height: 108px; object-fit: contain; }
+.dot-hero strong { font-size: 23px; font-weight: 900; }
+.dot-hero p, .dot-note, .dot-footer { font-size: 14px; color: var(--fg-dim); line-height: 1.6; }
+.dot-note { margin-bottom: 14px; }
+#settings-dot button { flex: none; min-height: 44px; }
+#dot-open { font-size: 16px; }
+#dot-disconnect { color: var(--fg-dim); }
+.dot-footer { text-align: center; padding: 12px 16px; }
+#dot-messages .sns-chip { max-width: 100%; overflow-wrap: anywhere; }
+#dot-messages .sns-turn { flex-shrink: 0; }

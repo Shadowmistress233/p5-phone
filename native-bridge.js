@@ -150,3 +150,7 @@ export function onNativeEvent(type, handler) {
     if (!handlers.size && listeners.get(type) === handlers) listeners.delete(type);
   };
 }
+
+export function dotCommand(action, fields = {}) {
+  post("dot." + action, fields);
+}

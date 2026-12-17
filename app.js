@@ -16,6 +16,7 @@ import {
   createAIClient
 } from "./sns-ai.js";
 import {
+  dotCommand,
   isNativeIOS,
   haptic,
   notifyReady,
@@ -1125,10 +1126,10 @@ function buildActiveSlotRow(slot, dayTemplate, bjNow, isHighlight, highlightSlot
   return row;
 }
 
-function addSlotItem(slotId, payload) {
+function addSlotItem(slotId, payload, taskId) {
   const items = getSlotItems(viewingDateKey, slotId);
   items.push({
-    id: `it-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 5)}`,
+    id: taskId || `it-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 5)}`,
     text: payload.text,
     locationId: payload.locationId || "",
     locationName: payload.locationName || "",
@@ -2463,8 +2464,7 @@ function formatBeijingHHMM(bjNow) {
   return `${String(bjNow.hour).padStart(2, "0")}:${String(bjNow.minute).padStart(2, "0")}`;
 }
 
-function summarizeSlots(todayKey) {
-  const dayTpl = getEffectiveDayTemplate(todayKey);
+function summarizeSlots(todayKey, dayTpl = getEffectiveDayTemplate(todayKey)) {
   const slotLines = [];
   for (const s of scheduleData.slots) {
     const courses = dayTpl[s.id] || [];
@@ -3078,6 +3078,7 @@ function renderSettings() {
     home: document.getElementById("settings-home"),
     "api-list": document.getElementById("settings-api-list"),
     "api-edit": document.getElementById("sns-panel-api"),
+    dot: document.getElementById("settings-dot"),
     ios: document.getElementById("settings-ios-pane"),
     backup: document.getElementById("settings-backup-pane")
   };
@@ -3090,6 +3091,7 @@ function renderSettings() {
     pageTag.textContent = settingsPage === "home" ? "SYSTEM"
       : settingsPage === "api-list" ? "NAVI"
       : settingsPage === "api-edit" ? "CONFIG"
+      : settingsPage === "dot" ? "DOT"
       : settingsPage === "ios" ? "IOS"
       : "BACKUP";
   }
@@ -3394,7 +3396,7 @@ function buildThinkingBlockEl(thinkingText, isLive, elapsedSec = "") {
   return wrap;
 }
 
-function buildAiTurnElement({ lines, time, isError, isThinking, showAvatar = true, proposals = [], msgId = "", extraChips = [], visual = null, isOffline = false, thinkingText = "", memoryEvents = [] }) {
+function buildAiTurnElement({ onAccept, lines, time, isError, isThinking, showAvatar = true, proposals = [], msgId = "", extraChips = [], visual = null, isOffline = false, thinkingText = "", memoryEvents = [] }) {
   const turn = document.createElement("article");
   turn.className = "sns-turn sns-turn-ai";
 
@@ -3459,7 +3461,8 @@ function buildAiTurnElement({ lines, time, isError, isThinking, showAvatar = tru
       btn.type = "button";
       btn.className = `sns-chip${p.accepted ? " is-accepted" : ""}`;
       btn.innerHTML = `<span><strong class="sns-chip-slot">${escapeHtml(getProposalBadgeLabel(p))}</strong>${escapeHtml(p.title)}</span>`;
-      btn.addEventListener("click", () => acceptSnsProposal(msgId, p.id));
+      btn.disabled = Boolean(p.accepted);
+      btn.addEventListener("click", () => onAccept ? onAccept(p.id) : acceptSnsProposal(msgId, p.id));
       chipRow.appendChild(btn);
     }
 
@@ -3835,12 +3838,13 @@ function triggerNaviPhaseReview(focusTitle = "") {
 function switchView(viewName) {
   currentView = viewName;
   const appEl = document.getElementById("app");
-  appEl?.classList.toggle("is-sns", viewName === "sns");
+  appEl?.classList.toggle("is-sns", viewName === "sns" || viewName === "dot");
   appEl?.classList.toggle("is-map", viewName === "map");
   document.querySelectorAll(".view").forEach((el) => {
     el.classList.toggle("is-active", el.id === `view-${viewName}`);
   });
-  const navTarget = viewName === "quest" ? "status"
+  const navTarget = viewName === "dot" || (viewName === "settings" && settingsReturnView === "dot") ? "sns"
+    : viewName === "quest" ? "status"
     : viewName === "palace" ? "today"
     : viewName === "settings" ? settingsReturnView
     : viewName;
@@ -3856,6 +3860,7 @@ function renderAll() {
   if (currentView === "palace") renderPalaceView();
   if (currentView === "map") renderMap();
   if (currentView === "sns") renderSns(true);
+  if (currentView === "dot") renderDotInbox();
   if (currentView === "status") renderStatus();
   if (currentView === "quest") renderQuestDetail();
   if (currentView === "settings") renderSettings();
@@ -4071,6 +4076,7 @@ function bindEvents() {
 
   document.getElementById("btn-settings-back").addEventListener("click", () => {
     haptic("selection");
+    if (settingsReturnView === "dot" && settingsPage === "dot") return switchView("dot");
     if (settingsPage === "api-edit") {
       settingsPage = "api-list";
       showSnsModelsPicker = false;
@@ -4602,6 +4608,184 @@ function attachNativeBridge() {
   notifyReady();
 }
 
+// Dot is receive-only. Its history never enters API threads, memory or prompt summaries.
+const DOT_KEY = "p5-phone-dot-inbox-v1";
+let dotMessages = [];
+let dotState = "unpaired";
+const dotLabels = {
+  unpaired: "未配对", pairing: "等待配对", paired: "同步中", online: "已连接",
+  offline: "离线 · 正在重试", invalid: "配对码无效", storage: "钥匙串不可用",
+  pairFailed: "连接失败，请重试", full: "存储不足，稍后重试"
+};
+
+function saveDotMessages(messages) {
+  localStorage.setItem(DOT_KEY, JSON.stringify(messages));
+  dotMessages = messages;
+}
+
+function updateDotStatus(state) {
+  dotState = state;
+  const label = dotLabels[state];
+  const unread = dotMessages.filter(item => item.unread).length;
+  for (const badge of document.querySelectorAll(".dot-count")) {
+    badge.textContent = unread ? String(unread) : "";
+  }
+  document.getElementById("dot-summary").textContent = label;
+  document.getElementById("dot-status").textContent = label;
+  document.getElementById("dot-footer").textContent = label + " · 仅接收 Dot 消息";
+  const paired = ["online", "paired", "offline", "full"].includes(state);
+  const pair = document.getElementById("dot-pair");
+  pair.disabled = state === "pairing";
+  pair.classList.toggle("is-hidden", paired);
+  document.getElementById("dot-disconnect").classList.toggle("is-hidden",
+    ["unpaired", "pairing"].includes(state));
+  document.getElementById("dot-open").classList.toggle("is-hidden", !paired && !dotMessages.length);
+}
+
+function acceptDotProposal(id) {
+  const item = dotMessages.find(m => m.id === id);
+  if (!item?.title || item.accepted) return;
+  if (item.date !== getBeijingNow().dateKey) return showToast("这条提案已过期");
+  if (!scheduleData.slots.some(s => s.id === item.slotId)) return showToast("找不到这个时段");
+  const items = getSlotItems(item.date, item.slotId);
+  const taskId = "dot-" + id;
+  if (!items.some(t => t.id === taskId)) {
+    viewingDateKey = item.date;
+    try {
+      addSlotItem(item.slotId, { text: item.title }, taskId);
+    } catch {
+      if (items.at(-1)?.id === taskId) items.pop();
+      return showToast("存储不足，未排入今日");
+    }
+  }
+  item.accepted = true;
+  try { saveDotMessages(dotMessages); } catch { showToast("已排入，收件箱保存失败"); }
+  haptic("success");
+  renderDotInbox();
+  showToast("已排入今日", item.title);
+}
+
+function renderDotInbox() {
+  const list = document.getElementById("dot-messages");
+  const previousTop = list.scrollTop;
+  const follow = list.childElementCount === 0 || list.scrollHeight - previousTop - list.clientHeight < 70;
+  list.replaceChildren();
+  if (!dotMessages.length) {
+    list.append(buildAiTurnElement({ lines: [dotState === "unpaired"
+      ? "点右上角「连接设置」，配对后就能收到 Dot 的消息。"
+      : "还没有消息。可以让 Dot 给你发一句问候。"] }));
+  }
+  for (const item of dotMessages) {
+    const expired = item.date && item.date !== getBeijingNow().dateKey;
+    const proposals = item.title ? [{
+      id: item.id, slotId: item.slotId, accepted: item.accepted || expired,
+      title: (item.accepted ? "已排入 · " : expired ? "已过期 · " : "") + item.title
+    }] : [];
+    list.append(buildAiTurnElement({
+      lines: splitBubbleLines(item.message), time: item.time, proposals, onAccept: acceptDotProposal
+    }));
+  }
+  list.scrollTop = follow ? list.scrollHeight : previousTop;
+  markDotRead();
+  updateDotStatus(dotState);
+}
+
+function markDotRead() {
+  const list = document.getElementById("dot-messages");
+  if (currentView !== "dot" || document.hidden || list.scrollHeight - list.scrollTop - list.clientHeight > 8) return;
+  if (dotMessages.some(m => m.unread)) {
+    try { saveDotMessages(dotMessages.map(item => ({ ...item, unread: false }))); }
+    catch { showToast("未能保存已读状态"); }
+    updateDotStatus(dotState);
+  }
+}
+
+function initDotInbox() {
+  const stored = localStorage.getItem(DOT_KEY);
+  if (stored) {
+    try {
+      const history = JSON.parse(stored);
+      if (!Array.isArray(history)) throw Error();
+      dotMessages = history;
+    } catch { return showToast("Dot 收件箱读取失败"); }
+  }
+  const el = id => document.getElementById(id);
+  let timer, requestId, ack;
+  let sequence = 0;
+  function schedule(delay) {
+    clearTimeout(timer);
+    if (document.hidden) return;
+    timer = setTimeout(() => {
+      if (document.hidden) return;
+      const date = getBeijingNow().dateKey;
+      requestId = Date.now() + "-" + ++sequence;
+      // iOS calendar permission does not grant permission to upload EventKit data.
+      const template = scheduleData.weeklyTemplate[String(parseDateKey(date).dow)] || {};
+      dotCommand("sync", { requestId, date, schedule: summarizeSlots(date, template), ...(ack ? { ack } : {}) });
+      timer = setTimeout(() => {
+        requestId = null;
+        updateDotStatus("offline");
+        schedule(10000);
+      }, 40000);
+    }, delay);
+  }
+
+  function command(action) {
+    clearTimeout(timer);
+    requestId = null;
+    if (action === "pair") updateDotStatus("pairing");
+    dotCommand(action);
+  }
+  onNativeEvent("dotStatus", ({ state }) => {
+    updateDotStatus(state);
+    if (state === "paired") schedule(0);
+  });
+  onNativeEvent("dotResult", result => {
+    if (!requestId || result.requestId !== requestId) return;
+    requestId = null;
+    clearTimeout(timer);
+    updateDotStatus(result.state);
+    if (result.state === "offline") return schedule(12000);
+    if (result.state !== "online") return;
+    ack = undefined;
+    const item = result.event;
+    if (item) {
+      if (typeof item.id !== "string" || typeof item.message !== "string") return schedule(12000);
+      if (!dotMessages.some(m => m.id === item.id)) {
+        const now = getBeijingNow();
+        const entry = { id: item.id, message: item.message, date: item.date, title: item.title,
+          slotId: item.slotId, time: now.dateKey.slice(5) + " · " + formatBeijingHHMM(now), unread: true };
+        try { saveDotMessages([...dotMessages.slice(-99), entry]); }
+        catch {
+          updateDotStatus("full");
+          return schedule(15000);
+        }
+        if (currentView === "dot") renderDotInbox();
+        else updateDotStatus("online");
+      }
+      ack = item.id;
+    }
+    schedule(item ? 100 : 5000);
+  });
+
+  el("dot-messages").addEventListener("scroll", markDotRead);
+  el("sys-go-dot").classList.remove("is-hidden");
+  el("btn-dot-inbox").classList.remove("is-hidden");
+  el("sys-go-dot").onclick = () => { settingsPage = "dot"; renderSettings(); };
+  el("dot-pair").onclick = () => command("pair");
+  el("dot-disconnect").onclick = () => command("disconnect");
+  el("dot-open").onclick = el("btn-dot-inbox").onclick = () => switchView("dot");
+  el("dot-back").onclick = () => switchView("sns");
+  el("dot-manage").onclick = () => openSettingsView("dot", "dot");
+  document.addEventListener("visibilitychange", () => {
+    if (document.hidden) return;
+    if (currentView === "dot") renderDotInbox();
+    if (dotState !== "pairing") command("status");
+  });
+  updateDotStatus("unpaired");
+  command("status");
+}
+
 // The dedicated experiment page uses a same-origin, HttpOnly session on HTTPS.
 function startNaviInbox() {
   let ack;
@@ -4709,6 +4893,7 @@ async function init() {
   applyHashRoute();
   syncNaviAvatarImgs();
   attachNativeBridge();
+  if (isNativeIOS()) initDotInbox();
   aiClient.initConfig();
   refreshChangshaWeather();
 

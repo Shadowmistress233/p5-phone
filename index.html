@@ -152,6 +152,7 @@
           </button>
           <span class="sns-logo-stamp">SNS</span>
         </div>
+        <button type="button" id="btn-dot-inbox" class="dot-link is-hidden">Dot<span class="dot-count"></span></button>
         <button type="button" id="btn-sns-memory" class="sns-contact-trigger" aria-label="Navi 记忆本">
           <img class="sns-top-avatar" src="./assets/navi-avatar.png" alt="Navi" />
           <span class="sns-top-name">Navi</span>
@@ -233,6 +234,16 @@
           <button type="submit" id="btn-sns-send" class="sns-send-btn">发送</button>
         </form>
       </div>
+    </section>
+
+    <section id="view-dot" class="view view-sns" aria-label="Navi · Dot 收件箱">
+      <header class="sns-topbar">
+        <button type="button" id="dot-back" class="plain-link">‹ 对话</button>
+        <span class="sns-logo-stamp">DOT</span>
+        <button type="button" id="dot-manage" class="plain-link">连接设置 ›</button>
+      </header>
+      <main id="dot-messages" class="sns-messages" aria-live="polite"></main>
+      <footer id="dot-footer" class="dot-footer"></footer>
     </section>
 
     <!-- VIEW 4: STATUS, LEVELS, COURSES & GOALS -->
@@ -322,6 +333,16 @@
             <input type="file" id="input-navi-avatar" accept="image/*" hidden />
           </label>
 
+          <button type="button" id="sys-go-dot" class="sys-menu-item is-hidden">
+            <span class="sys-menu-left">
+              <img class="sys-menu-art" src="./assets/landmarks/explore-tower.png" alt="" />
+              <span class="sys-menu-title">Dot 收件箱</span>
+            </span>
+            <span class="sys-menu-right">
+              <span id="dot-summary" class="sys-menu-sub"></span>
+              <span class="sys-menu-arrow">›</span>
+            </span>
+          </button>
           <button type="button" id="sys-go-ios" class="sys-menu-item is-hidden">
             <span class="sys-menu-left">
               <img class="sys-menu-art" src="./assets/landmarks/transit-metro.png" alt="" aria-hidden="true" />
@@ -407,6 +428,19 @@
           </div>
         </div>
       </form>
+
+      <div id="settings-dot" class="settings-pane is-hidden">
+        <h1 class="settings-sub-title">Dot 收件箱</h1>
+        <div class="dot-hero">
+          <img src="./assets/landmarks/explore-tower.png" alt="" />
+          <div><strong id="dot-status" aria-live="polite"></strong><p>navi.shadowmistress.me</p></div>
+        </div>
+        <p class="dot-note">前台同步今天的本地课表、地点和行动，不含系统日历。点选 Dot 提案即可排入今日。</p>
+        <p class="dot-note">配对会替换网页版连接。断开后保留本机消息。</p>
+        <button type="button" id="dot-pair" class="slash-cta">配对手机</button>
+        <button type="button" id="dot-open" class="plain-link">查看收件箱 ›</button>
+        <button type="button" id="dot-disconnect" class="plain-link plain-link-danger is-hidden">断开连接</button>
+      </div>
 
       <!-- LEVEL 2B: iOS SYSTEM INTEGRATIONS -->
       <div id="settings-ios-pane" class="settings-pane is-hidden">
@@ -559,7 +593,7 @@
         </svg>
         <span>地图</span>
       </button>
-      <button type="button" class="nav-item" data-view="sns">
+      <button type="button" class="nav-item" data-view="sns"><span class="dot-count"></span>
         <svg class="nav-icon" viewBox="0 0 256 256" aria-hidden="true">
           <path fill="currentColor" d="M128,24A104,104,0,0,0,36.18,176.88L24.83,210.93a16,16,0,0,0,20.24,20.24l34.05-11.35A104,104,0,1,0,128,24ZM84,140a12,12,0,1,1,12-12A12,12,0,0,1,84,140Zm44,0a12,12,0,1,1,12-12A12,12,0,0,1,128,140Zm44,0a12,12,0,1,1,12-12A12,12,0,0,1,172,140Z"/>
         </svg>

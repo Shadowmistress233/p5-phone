@@ -57,3 +57,21 @@ Every message is a JSON object `{ type: string, ... }`:
 | `aiChatDelta` | `{ requestId, delta: string, thinkingDelta: string }` | Appends the two chunks to the request's reply and thinking text. Either chunk can be empty. |
 | `aiChatResult` | `{ requestId, ok, reply?, proposals?, rawReply?, thinkingText?, model?, latencyMs?, cancelled?, error? }` | `ai.chat` success returns `reply` and `proposals`. Stream success returns the full `rawReply` and `thinkingText` strings, `model`, and `latencyMs` after the last delta. Cancellation returns `ok: false`, `cancelled: true`, and `error: "已停止生成"`. Other failures return `ok: false` and `error`. |
 | `action` | `{ action: "openMap" \| "addTask" \| "stepQuest" \| "openToday", ... }` | Executes Shortcut / URL / notification tap action immediately. |
+
+## Dot inbox extension (experiment/navi-mcp)
+
+Only the bundled iOS main frame can send these messages. The server origin is fixed to
+`https://navi.shadowmistress.me`. There is no bridge method for reading a pairing secret or cookie.
+
+| JS request | Swift reply | Behaviour |
+| --- | --- | --- |
+| `dot.status` | `dotStatus {state}` | Check Keychain locally. Paired does not imply online. |
+| `dot.pair` | `dotStatus {state}` | Show a secure native prompt, POST to /pair, reject redirects and retain the session cookie in memory. Store a validated phone key only on this device. |
+| `dot.sync {requestId,date,schedule,ack?}` | `dotResult {requestId,state,event?}` | POST to /navi-sync. Renew the session after a 401. No model keys, chat history, EventKit calendars or reminders are included. |
+| `dot.disconnect` | `dotStatus {state}` | Cancel in-flight work, clear the local Keychain item and cookie, retain local history. |
+
+Foreground sync runs every five seconds with a faster drain for queued events. It resumes on visibility changes.
+Event IDs are acknowledged only after saving to the separate local inbox (last 100 messages).
+A proposal creates a task only after a tap on the matching Beijing date. Its event ID prevents duplicate additions.
+The server accepts one paired session. The native app automatically renews it while paired.
+Disconnect locally before switching back to the browser. Disconnect does not revoke ChatGPT OAuth or erase queued messages.

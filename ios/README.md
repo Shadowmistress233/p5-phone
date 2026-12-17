@@ -21,3 +21,11 @@
 - 在「快捷指令」里搜索 **P5 Phone**，添加「打开地点选项」「添加今日待办」或「记录委托进度」。记录一次 CS61C Lecture 可填写委托 ID `cs61c`、子项 ID `lec`、增量 `1`。在 App 内首次开启日历同步时，允许完全访问日历。
 - 要在连上校园 Wi-Fi 时打开地点或刷新今日，进入「快捷指令 → 自动化 → Wi-Fi」，选择网络和「立即运行」。添加「打开地点选项」并选择地点，或添加「打开 URL」动作，填入 `p5phone://today`。后者会回到今日，并在已授权时重新读取当天日程。 [Apple 的 Wi-Fi 自动化说明](https://support.apple.com/guide/shortcuts/setting-triggers-apde31e9638b/ios)
 - 要通过 Wi-Fi 装新版本或续签，先在 Xcode 的 **Devices and Simulators** 中配对 iPhone。Mac 和 iPhone 在同一网络时，选择已配对的 iPhone 并按 **Run**，会重新打包网页并安装。 [Apple 的真机运行说明](https://developer.apple.com/documentation/xcode/running-your-app-on-simulated-or-physical-devices)
+
+## Dot 收件箱（实验分支）
+
+1. 在原有签名、Bundle ID 和手机上用 Xcode 构建并覆盖安装，无需删除原 App。原生桥接代码在既有的 AppBridgeController.swift，Web 资源由原构建脚本复制。
+2. 打开「状态 → 设置 → Dot 收件箱 → 配对手机」，在 iOS 安全输入框粘贴 Mac 上 ~/.config/p5-navi/keys.env 中的 NAVI_PHONE_KEY。配对替换网页版会话。使用网页版前请先在 App 断开连接。
+3. 同步范围为今天的本地课表、地点、行动和完成状态。没有私人课表时是示例课表。iOS 系统日历和提醒事项不发给 Dot。
+4. 让已授权的 Dot 发消息，在「SNS → Dot」查看。确认行动后在「今日」检查时段。普通 API 对话与 Dot 收件箱分开，手机只接收 Dot 消息。退出后可用普通消息验证下次打开补收。读取日程和发送行动提案需要 App 保持前台。
+5. 断开连接会删除本机配对凭据。手机保留最近 100 条 Dot 消息，不纳入 JSON 备份。服务器保留尚未送达的消息（最多 20 条）。如需撤销插件授权，请在 ChatGPT 中断开插件。

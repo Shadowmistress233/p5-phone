@@ -1,4 +1,5 @@
 import Combine
+import Security
 import UIKit
 import WebKit
 
@@ -72,6 +73,8 @@ final class AppBridgeController: ObservableObject {
     private let calendar = CalendarService()
     private let reminders = RemindersService()
     private let notifications = NotificationService.shared
+    private let dot = DotInboxService()
+    private var dotTask: Task<Void, Never>?
     private let aiChat = AIChatService()
     private weak var webView: WKWebView?
     private var isReady = false
@@ -87,6 +90,7 @@ final class AppBridgeController: ObservableObject {
 
     func detach(_ webView: WKWebView) {
         guard self.webView === webView else { return }
+        dotTask?.cancel()
         for task in activeChatTasks.values { task.cancel() }
         resetReadiness(for: webView)
         self.webView = nil
@@ -227,6 +231,56 @@ final class AppBridgeController: ObservableObject {
             Task {
                 await notifications.clearScheduled()
                 await sendNotificationsStatus()
+            }
+        case "dot.status":
+            send("dotStatus", ["state": dot.status])
+        case "dot.pair":
+            guard let presenter = webView.window?.rootViewController,
+                  presenter.presentedViewController == nil else {
+                send("dotStatus", ["state": dot.status])
+                return
+            }
+            let alert = UIAlertController(
+                title: "连接 Dot",
+                message: "将今天的本地课表、地点与行动同步到 navi.shadowmistress.me，不含系统日历。会替换网页配对，配对码保存在本机钥匙串。",
+                preferredStyle: .alert
+            )
+            alert.addTextField { field in
+                field.placeholder = "手机配对码"
+                field.isSecureTextEntry = true
+                field.autocapitalizationType = .none
+                field.autocorrectionType = .no
+            }
+            alert.addAction(UIAlertAction(title: "取消", style: .cancel) { [weak self] _ in
+                guard let self else { return }
+                self.send("dotStatus", ["state": self.dot.status])
+            })
+            let input = alert.textFields?.first
+            alert.addAction(UIAlertAction(title: "配对", style: .default) { [weak self] _ in
+                guard let self else { return }
+                let key = input?.text?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+                input?.text = nil
+                self.dotTask?.cancel()
+                self.dotTask = Task {
+                    let state = await self.dot.pair(key)
+                    if !Task.isCancelled { self.send("dotStatus", ["state": state]) }
+                }
+            })
+            presenter.present(alert, animated: true)
+        case "dot.disconnect":
+            dotTask?.cancel()
+            send("dotStatus", ["state": dot.disconnect()])
+        case "dot.sync":
+            guard let requestId = payload["requestId"] as? String,
+                  let date = payload["date"] as? String,
+                  let schedule = payload["schedule"] as? String else { return }
+            let ack = payload["ack"] as? String
+            dotTask?.cancel()
+            dotTask = Task {
+                var result = await dot.sync(date: date, schedule: schedule, ack: ack)
+                guard !Task.isCancelled else { return }
+                result["requestId"] = requestId
+                send("dotResult", result)
             }
         case "ai.config.get":
             send("aiConfig", aiChat.publicConfigPayload())
@@ -449,5 +503,127 @@ final class AppBridgeController: ObservableObject {
               let data = try? JSONSerialization.data(withJSONObject: payload),
               let json = String(data: data, encoding: .utf8) else { return }
         webView.evaluateJavaScript("window.__P5_NATIVE__?.onNativeMessage(\(json))", completionHandler: nil)
+    }
+}
+
+// MARK: - Dot inbox (single-device, foreground only)
+@MainActor
+private final class DotInboxService {
+    private let origin = "https://navi.shadowmistress.me"
+    private let query: [String: Any] = [
+        kSecClass as String: kSecClassGenericPassword,
+        kSecAttrService as String: "com.p5phone.dot",
+        kSecAttrAccount as String: "phone"
+    ]
+    private var sessionCookie: String?
+    private let session: URLSession = {
+        let config = URLSessionConfiguration.ephemeral
+        config.httpCookieStorage = nil
+        config.httpShouldSetCookies = false
+        config.urlCache = nil
+        config.timeoutIntervalForResource = 12
+        return URLSession(configuration: config, delegate: NoRedirect(), delegateQueue: nil)
+    }()
+
+    private final class NoRedirect: NSObject, URLSessionTaskDelegate {
+        func urlSession(_ session: URLSession, task: URLSessionTask,
+                        willPerformHTTPRedirection response: HTTPURLResponse,
+                        newRequest request: URLRequest, completionHandler: @escaping (URLRequest?) -> Void) {
+            completionHandler(nil)
+        }
+    }
+
+    private enum Failure: Error { case invalidKey, storage, server }
+
+    private func readKey() throws -> String? {
+        var lookup = query
+        lookup[kSecReturnData as String] = true
+        var item: CFTypeRef?
+        let result = SecItemCopyMatching(lookup as CFDictionary, &item)
+        if result == errSecItemNotFound { return nil }
+        guard result == errSecSuccess, let data = item as? Data,
+              let key = String(data: data, encoding: .utf8) else { throw Failure.storage }
+        return key
+    }
+
+    var status: String {
+        do { return try readKey() == nil ? "unpaired" : "paired" }
+        catch { return "storage" }
+    }
+
+    func disconnect() -> String {
+        sessionCookie = nil
+        let result = SecItemDelete(query as CFDictionary)
+        return result == errSecSuccess || result == errSecItemNotFound ? "unpaired" : "storage"
+    }
+
+    private func post(_ path: String, body: Data, cookie: String? = nil) async throws -> (Data, HTTPURLResponse) {
+        var request = URLRequest(url: URL(string: origin + path)!)
+        request.httpMethod = "POST"
+        request.httpBody = body
+        request.setValue(origin, forHTTPHeaderField: "Origin")
+        if let cookie {
+            request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+            request.setValue("1", forHTTPHeaderField: "X-P5-Navi")
+            request.setValue(cookie, forHTTPHeaderField: "Cookie")
+        } else {
+            request.setValue("application/x-www-form-urlencoded", forHTTPHeaderField: "Content-Type")
+        }
+        let (data, response) = try await session.data(for: request)
+        try Task.checkCancellation()
+        guard let http = response as? HTTPURLResponse else { throw Failure.server }
+        return (data, http)
+    }
+
+    private func login(_ key: String) async throws -> String {
+        guard key.count == 64, key.allSatisfy({ $0.isASCII && $0.isHexDigit }) else { throw Failure.invalidKey }
+        let (_, response) = try await post("/pair", body: Data("key=\(key)".utf8))
+        if response.statusCode == 403 { throw Failure.invalidKey }
+        guard response.statusCode == 303,
+              let header = response.value(forHTTPHeaderField: "Set-Cookie"),
+              let cookie = header.split(separator: ";").first,
+              cookie.hasPrefix("__Host-navi=") else { throw Failure.server }
+        return String(cookie)
+    }
+
+    func pair(_ key: String) async -> String {
+        do {
+            let cookie = try await login(key)
+            try Task.checkCancellation()
+            let attributes: [String: Any] = [
+                kSecValueData as String: Data(key.utf8),
+                kSecAttrAccessible as String: kSecAttrAccessibleWhenUnlockedThisDeviceOnly
+            ]
+            var result = SecItemUpdate(query as CFDictionary, attributes as CFDictionary)
+            if result == errSecItemNotFound {
+                let insert = query.merging(attributes) { _, new in new }
+                result = SecItemAdd(insert as CFDictionary, nil)
+            }
+            guard result == errSecSuccess else { return "storage" }
+            sessionCookie = cookie
+            return "paired"
+        } catch Failure.invalidKey { return "invalid" }
+        catch { return "pairFailed" }
+    }
+
+    func sync(date: String, schedule: String, ack: String?) async -> [String: Any] {
+        do {
+            guard let key = try readKey() else { return ["state": "unpaired"] }
+            var payload = ["date": date, "schedule": schedule]
+            payload["ack"] = ack
+            let body = try JSONSerialization.data(withJSONObject: payload)
+            for _ in 0..<2 {
+                if sessionCookie == nil { sessionCookie = try await login(key) }
+                let (data, response) = try await post("/navi-sync", body: body, cookie: sessionCookie)
+                if response.statusCode == 401 { sessionCookie = nil; continue }
+                guard response.statusCode == 200,
+                      let json = try JSONSerialization.jsonObject(with: data) as? [String: Any],
+                      let event = json["event"] else { throw Failure.server }
+                return ["state": "online", "event": event]
+            }
+            return ["state": "offline"]
+        } catch Failure.invalidKey { return ["state": "invalid"] }
+        catch Failure.storage { return ["state": "storage"] }
+        catch { return ["state": "offline"] }
     }
 }
