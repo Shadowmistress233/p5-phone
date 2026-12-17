@@ -239,82 +239,90 @@ export function renderMapSvg(container, {
     "aria-label": "中南大学与周边 P5 风格可拖动探索地图"
   });
 
-  // 1. Pitch-black base + seamless tiled GPT dark-crimson urban texture across expanded world
-  const defs = el("defs", {}, [
-    el("pattern", {
-      id: "map-bg-pattern",
-      patternUnits: "userSpaceOnUse",
-      x: 0,
-      y: 0,
-      width: 860,
-      height: 1060
-    }, [
-      el("image", {
-        href: "./assets/map-bg.jpg",
-        x: 0,
-        y: 0,
-        width: 860,
-        height: 1060,
-        preserveAspectRatio: "xMidYMid slice"
-      })
-    ])
-  ]);
-  svg.appendChild(defs);
-
+  // 1. Authentic Persona 5 Crimson Ground + Geometric Darker-Crimson District Blocks
   const bgGroup = el("g", { class: "map-bg-layer" });
   bgGroup.appendChild(el("rect", {
     x: WORLD_MIN_X,
     y: WORLD_MIN_Y,
     width: WORLD_W,
     height: WORLD_H,
-    fill: "#0B0B0F"
+    fill: "#B90816"
   }));
-  bgGroup.appendChild(el("rect", {
-    class: "map-bg-art",
-    x: WORLD_MIN_X,
-    y: WORLD_MIN_Y,
-    width: WORLD_W,
-    height: WORLD_H,
-    fill: "url(#map-bg-pattern)"
-  }));
+
+  // Layered angular Tokyo-style district polygons (deep crimson / scarlet flat planes)
+  const districtPolys = [
+    { points: `${WORLD_MIN_X},${WORLD_MIN_Y} 520,${WORLD_MIN_Y} 360,310 ${WORLD_MIN_X},420`, fill: "#9B0511" },
+    { points: `520,${WORLD_MIN_Y} ${WORLD_MAX_X},${WORLD_MIN_Y} ${WORLD_MAX_X},380 650,240`, fill: "#C90B1B" },
+    { points: `${WORLD_MIN_X},420 360,310 560,620 210,890 ${WORLD_MIN_X},820`, fill: "#A70613" },
+    { points: `560,620 960,460 ${WORLD_MAX_X},620 ${WORLD_MAX_X},1140 610,1040`, fill: "#8E040F" },
+    { points: `210,890 610,1040 490,${WORLD_MAX_Y} ${WORLD_MIN_X},${WORLD_MAX_Y}`, fill: "#83040E" },
+    { points: `610,1040 ${WORLD_MAX_X},1140 ${WORLD_MAX_X},${WORLD_MAX_Y} 490,${WORLD_MAX_Y}`, fill: "#A40613" },
+    // Subtle angled urban block accents
+    { points: `340,120 690,80 760,360 410,410`, fill: "#C40A19", opacity: "0.55" },
+    { points: `190,540 540,490 620,820 260,860`, fill: "#930510", opacity: "0.48" }
+  ];
+  for (const d of districtPolys) {
+    bgGroup.appendChild(el("polygon", {
+      points: d.points,
+      fill: d.fill,
+      ...(d.opacity ? { opacity: d.opacity } : {})
+    }));
+  }
+
+  // Subtle dark geometric street grid lines printed on the crimson paper
+  const gridLines = [
+    `${WORLD_MIN_X},190 ${WORLD_MAX_X},110`,
+    `${WORLD_MIN_X},545 ${WORLD_MAX_X},545`,
+    `${WORLD_MIN_X},910 ${WORLD_MAX_X},840`,
+    `150,${WORLD_MIN_Y} 90,${WORLD_MAX_Y}`,
+    `720,${WORLD_MIN_Y} 790,${WORLD_MAX_Y}`
+  ];
+  for (const pts of gridLines) {
+    bgGroup.appendChild(el("polyline", {
+      points: pts,
+      fill: "none",
+      stroke: "#5E0209",
+      "stroke-width": "2",
+      opacity: "0.42"
+    }));
+  }
   svg.appendChild(bgGroup);
 
   // 2. Geographic orientation cues across expanded 1400×1880 map
   const geoCues = el("g", { "pointer-events": "none" }, [
     el("polyline", {
-      points: `${WORLD_MIN_X + 40},545 ${WORLD_MAX_X - 40},545`,
+      points: `960,${WORLD_MIN_Y} 942,180 966,680 936,${WORLD_MAX_Y}`,
       fill: "none",
-      stroke: "#FFFFFF",
-      "stroke-width": "1.5",
-      "stroke-dasharray": "6 12",
-      opacity: "0.18"
+      stroke: "#0B0B0F",
+      "stroke-width": "14",
+      opacity: "0.22"
     }),
     el("polyline", {
       points: `960,${WORLD_MIN_Y} 942,180 966,680 936,${WORLD_MAX_Y}`,
       fill: "none",
-      stroke: "#5E121D",
-      "stroke-width": "3.5",
-      opacity: "0.65"
+      stroke: "#00B8A0",
+      "stroke-width": "4",
+      opacity: "0.42"
     }),
     el("text", {
-      x: 988,
+      x: 992,
       y: 520,
-      fill: "#8A2B39",
+      fill: "#0B0B0F",
       "font-size": "16",
-      "font-weight": "900",
+      "font-weight": "700",
       "letter-spacing": "0.3em",
       "writing-mode": "tb",
-      opacity: "0.8"
+      opacity: "0.52"
     }, ["湘江"]),
     el("text", {
       x: -115,
       y: 340,
-      fill: "#6F222E",
+      fill: "#0B0B0F",
       "font-size": "15",
-      "font-weight": "900",
+      "font-weight": "700",
       "letter-spacing": "0.25em",
       "writing-mode": "tb",
-      opacity: "0.75"
+      opacity: "0.48"
     }, ["岳麓山方向"])
   ]);
   svg.appendChild(geoCues);
@@ -322,20 +330,36 @@ export function renderMapSvg(container, {
   const unlockedLocations = locations.filter((loc) => loc.unlocked);
   const byId = Object.fromEntries(unlockedLocations.map((l) => [l.id, l]));
 
-  // 3. Base white railway spine extending far north & south + crimson core spurs
+  // 3. Base white railway spine + P5 Teal (#00C2A8) & Marigold Yellow (#FFD000) core lines
   const mainSpine = `435,${WORLD_MIN_Y - 20} 435,205 435,260 265,430 265,450 455,640 455,${WORLD_MAX_Y + 20}`;
   const coreBranches = [];
   if (byId["lushannanlu"] && byId["dorm"]) {
-    coreBranches.push({ points: `${byId["lushannanlu"].coords.x},${byId["lushannanlu"].coords.y} 435,260 ${byId["dorm"].coords.x},${byId["dorm"].coords.y}`, width: 12 });
+    coreBranches.push({
+      points: `${byId["lushannanlu"].coords.x},${byId["lushannanlu"].coords.y} 435,260 ${byId["dorm"].coords.x},${byId["dorm"].coords.y}`,
+      width: 13,
+      color: "#FFD000"
+    });
   }
   if (byId["dorm"] && byId["academic-ab"]) {
-    coreBranches.push({ points: `${byId["dorm"].coords.x},${byId["dorm"].coords.y} 265,450 ${byId["academic-ab"].coords.x},${byId["academic-ab"].coords.y}`, width: 12 });
+    coreBranches.push({
+      points: `${byId["dorm"].coords.x},${byId["dorm"].coords.y} 265,450 ${byId["academic-ab"].coords.x},${byId["academic-ab"].coords.y}`,
+      width: 13,
+      color: "#00C2A8"
+    });
   }
   if (byId["academic-ab"] && byId["canteen-1"]) {
-    coreBranches.push({ points: `${byId["academic-ab"].coords.x},${byId["academic-ab"].coords.y} 340,755 ${byId["canteen-1"].coords.x},${byId["canteen-1"].coords.y}`, width: 10 });
+    coreBranches.push({
+      points: `${byId["academic-ab"].coords.x},${byId["academic-ab"].coords.y} 340,755 ${byId["canteen-1"].coords.x},${byId["canteen-1"].coords.y}`,
+      width: 11,
+      color: "#00C2A8"
+    });
   }
   if (byId["academic-ab"] && byId["stadium"]) {
-    coreBranches.push({ points: `${byId["academic-ab"].coords.x},${byId["academic-ab"].coords.y} ${byId["stadium"].coords.x},${byId["stadium"].coords.y}`, width: 10 });
+    coreBranches.push({
+      points: `${byId["academic-ab"].coords.x},${byId["academic-ab"].coords.y} ${byId["stadium"].coords.x},${byId["stadium"].coords.y}`,
+      width: 11,
+      color: "#FFD000"
+    });
   }
 
   // Dynamic metro spurs for ALL user-unlocked custom locations (0°/45°/90° bends!)
@@ -352,6 +376,7 @@ export function renderMapSvg(container, {
       id: loc.id,
       points: elbow.pointsAttr,
       length: elbow.length,
+      color: loc.regionId === "around" ? "#FFD000" : "#00C2A8",
       animate: loc.id === justUnlockedId
     });
     connectedPool.push(loc);
@@ -377,37 +402,34 @@ export function renderMapSvg(container, {
   // Step A: Heavy black cutout halo beneath base spine & core branches
   transitNetwork.appendChild(el("polyline", { points: mainSpine, stroke: "#0B0B0F", "stroke-width": "18" }));
   for (const b of coreBranches) {
-    transitNetwork.appendChild(el("polyline", { points: b.points, stroke: "#0B0B0F", "stroke-width": String(b.width + 8) }));
+    transitNetwork.appendChild(el("polyline", { points: b.points, stroke: "#0B0B0F", "stroke-width": String(b.width + 10) }));
   }
 
-  // Step B: Railway sleeper ticks + solid white spine
+  // Step B: Railway sleeper ticks + crisp white spine
   transitNetwork.appendChild(el("polyline", {
     points: mainSpine,
     stroke: "#FFFFFF",
-    "stroke-width": "16",
+    "stroke-width": "14",
     "stroke-dasharray": "3 13",
-    opacity: "0.52"
+    opacity: "0.7"
   }));
   transitNetwork.appendChild(el("polyline", {
     points: mainSpine,
     stroke: "#FFFFFF",
-    "stroke-width": "7",
-    opacity: "0.94"
+    "stroke-width": "6",
+    opacity: "0.96"
   }));
 
-  // Step C: Core crimson express lines + inner white dash pulse
+  // Step C: Authentic P5 Teal & Marigold Yellow express lines
   for (const b of coreBranches) {
-    transitNetwork.appendChild(el("polyline", { points: b.points, stroke: "#E60012", "stroke-width": String(b.width) }));
     transitNetwork.appendChild(el("polyline", {
       points: b.points,
-      stroke: "#FFFFFF",
-      "stroke-width": "2.2",
-      "stroke-dasharray": "12 10",
-      opacity: "0.86"
+      stroke: b.color || "#00C2A8",
+      "stroke-width": String(b.width)
     }));
   }
 
-  // Step D: User-unlocked custom 0°/45°/90° metro spurs (with P5 extend animation on unlock!)
+  // Step D: User-unlocked custom 0°/45°/90° metro spurs (Teal for campus, Yellow for around)
   for (const spur of customSpurs) {
     const len = spur.length + 24;
     const animAttrs = spur.animate
@@ -422,33 +444,15 @@ export function renderMapSvg(container, {
     transitNetwork.appendChild(el("polyline", {
       points: spur.points,
       stroke: "#0B0B0F",
-      "stroke-width": "18",
+      "stroke-width": "21",
       ...animAttrs
     }));
     transitNetwork.appendChild(el("polyline", {
       points: spur.points,
-      stroke: "#FFFFFF",
-      "stroke-width": "14",
-      "stroke-dasharray": spur.animate ? `${len}` : "3 13",
-      "stroke-dashoffset": spur.animate ? `${len}` : "0",
-      opacity: "0.55",
-      ...(spur.animate ? { class: "map-spur-extending", style: `--spur-len:${len};` } : {})
-    }));
-    transitNetwork.appendChild(el("polyline", {
-      points: spur.points,
-      stroke: "#E60012",
-      "stroke-width": "10",
+      stroke: spur.color || "#00C2A8",
+      "stroke-width": "11",
       ...animAttrs
     }));
-    if (!spur.animate) {
-      transitNetwork.appendChild(el("polyline", {
-        points: spur.points,
-        stroke: "#FFFFFF",
-        "stroke-width": "2.2",
-        "stroke-dasharray": "12 10",
-        opacity: "0.86"
-      }));
-    }
   }
 
   // Step E: Live dotted preview line while choosing new station location
@@ -502,34 +506,36 @@ export function renderMapSvg(container, {
 
     nodeGroup.appendChild(buildLandmarkSticker(loc, labelX + stripW / 2, labelY + 5, isSelected, catalogSizes));
 
-    // P5 transfer station diamond marker
-    nodeGroup.appendChild(el("polygon", {
-      points: `${x},${y - 16} ${x + 16},${y} ${x},${y + 16} ${x - 16},${y}`,
-      fill: "#0B0B0F"
-    }));
-    nodeGroup.appendChild(el("polygon", {
-      points: `${x},${y - 12} ${x + 12},${y} ${x},${y + 12} ${x - 12},${y}`,
-      fill: isSelected || isNewUnlock ? "#E60012" : "#FFFFFF"
-    }));
-    nodeGroup.appendChild(el("polygon", {
-      points: `${x},${y - 6} ${x + 6},${y} ${x},${y + 6} ${x - 6},${y}`,
+    // P5 transfer station crisp white circular dot on colored transit line
+    nodeGroup.appendChild(el("circle", {
+      cx: x,
+      cy: y,
+      r: isSelected || isNewUnlock ? 11.5 : 9.5,
       fill: "#0B0B0F"
     }));
     nodeGroup.appendChild(el("circle", {
       cx: x,
       cy: y,
-      r: 2.8,
-      fill: isSelected || isNewUnlock ? "#FFE600" : "#E60012"
+      r: isSelected || isNewUnlock ? 7.5 : 5.5,
+      fill: isSelected || isNewUnlock ? "#FFE600" : "#FFFFFF"
     }));
 
-    // Angled paper-cut label backing strip
+    // Selected station gets authentic P5 Yongen-Jaya dual teal + crimson geometric burst behind nameplate!
     const slant = 8;
     const stripPoints = `${labelX + slant},${labelY} ${labelX + stripW},${labelY - 2} ${labelX + stripW - slant},${labelY + stripH} ${labelX},${labelY + stripH + 2}`;
+    if (isSelected) {
+      nodeGroup.appendChild(el("polygon", {
+        points: `${labelX - 10},${labelY - 4} ${labelX + stripW + 12},${labelY - 9} ${labelX + stripW - 4},${labelY + stripH + 6} ${labelX - 6},${labelY + stripH + 8}`,
+        fill: "#00D4B8",
+        stroke: "#0B0B0F",
+        "stroke-width": "4"
+      }));
+    }
     nodeGroup.appendChild(el("polygon", {
       points: stripPoints,
       fill: "#0B0B0F",
       stroke: "#0B0B0F",
-      "stroke-width": "5",
+      "stroke-width": "6",
       "stroke-linejoin": "miter"
     }));
     nodeGroup.appendChild(el("polygon", { class: "map-node-label-bg", points: stripPoints }));
