@@ -94,13 +94,14 @@ export function saveSnsThreads(store) {
       }))
     };
     localStorage.setItem(SNS_THREADS_KEY, JSON.stringify(trimmed));
+    return true;
   } catch {
-    // Ignore storage quota errors
+    return false;
   }
 }
 
 export function buildBoundedContextMessages(messages) {
-  const valid = (messages || []).filter((m) => !m.isError && (m.role === "user" || m.role === "assistant"));
+  const valid = (messages || []).filter((m) => !m.fromMcp && !m.isError && (m.role === "user" || m.role === "assistant"));
   const selected = [];
   let charCount = 0;
 

@@ -243,7 +243,7 @@ function persistActiveSnsThread() {
   th.updatedAt = Date.now();
   if (!th.dateKey) th.dateKey = getBeijingNow().dateKey;
   snsThreadStore.threads = [th, ...snsThreadStore.threads.filter((t) => t.id !== th.id)];
-  saveSnsThreads(snsThreadStore);
+  return saveSnsThreads(snsThreadStore);
 }
 
 /* ==========================================================================
@@ -2351,6 +2351,24 @@ function formatBeijingHHMM(bjNow) {
   return `${String(bjNow.hour).padStart(2, "0")}:${String(bjNow.minute).padStart(2, "0")}`;
 }
 
+function summarizeSlots(todayKey) {
+  const dayTpl = getEffectiveDayTemplate(todayKey);
+  const slotLines = [];
+  for (const s of scheduleData.slots) {
+    const courses = dayTpl[s.id] || [];
+    const custom = getSlotItems(todayKey, s.id);
+    const parts = [];
+    for (const c of courses) {
+      parts.push(`[课] ${c.time || ""} ${c.title}${c.location ? `(${c.location})` : ""}`);
+    }
+    for (const it of custom) {
+      parts.push(`[${it.done ? "已完成" : "待做"}] ${it.text}${it.locationName ? `@${it.locationName}` : ""}`);
+    }
+    slotLines.push(`- ${s.label}(${s.id}): ${parts.length ? parts.join("；") : "空闲"}`);
+  }
+  return slotLines.join("\n");
+}
+
 function buildSnsContextSnapshot() {
   const bjNow = getBeijingNow();
   const todayKey = bjNow.dateKey;
@@ -2375,21 +2393,6 @@ function buildSnsContextSnapshot() {
   }
   for (const p of clearedPalaces.slice(0, 5)) {
     palaceLines.push(`- [已攻克 CLEAR] ${p.title}（${p.targetDate}）`);
-  }
-
-  const dayTpl = getEffectiveDayTemplate(todayKey);
-  const slotLines = [];
-  for (const s of scheduleData.slots) {
-    const courses = dayTpl[s.id] || [];
-    const custom = getSlotItems(todayKey, s.id);
-    const parts = [];
-    for (const c of courses) {
-      parts.push(`[课] ${c.time || ""} ${c.title}${c.location ? `(${c.location})` : ""}`);
-    }
-    for (const it of custom) {
-      parts.push(`[${it.done ? "已完成" : "待做"}] ${it.text}${it.locationName ? `@${it.locationName}` : ""}`);
-    }
-    slotLines.push(`- ${s.label}(${s.id}): ${parts.length ? parts.join("；") : "空闲"}`);
   }
 
   const reminderLines = [];
@@ -2458,7 +2461,7 @@ function buildSnsContextSnapshot() {
     countdownTitle: primaryPalace?.title || "下一目标",
     countdownText,
     palacesSummary: palaceLines.join("\n"),
-    todaySlotsSummary: slotLines.join("\n"),
+    todaySlotsSummary: summarizeSlots(todayKey),
     remindersSummary: reminderLines.join("\n"),
     questsSummary: questLines.join("\n"),
     archivedQuestsSummary: archivedQuestLines.join("\n"),
@@ -2998,6 +3001,7 @@ function acceptSnsProposal(msgId, proposalId) {
   if (prop.type === "addSlotTask") {
     if (prop.accepted) return;
     const bjNow = getBeijingNow();
+    if (prop.date && prop.date !== bjNow.dateKey) return showToast("这条提案已过期");
     viewingDateKey = bjNow.dateKey;
     const validSlots = new Set(scheduleData.slots.map((s) => s.id));
     const targetSlotId = validSlots.has(prop.slotId) ? prop.slotId : getDefaultTargetSlotId();
@@ -4143,6 +4147,52 @@ function attachNativeBridge() {
   notifyReady();
 }
 
+// Only the loopback experiment serves /navi.html. No token or model credentials enter the page.
+function startNaviInbox() {
+  let ack;
+  let failed = false;
+  async function sync() {
+    try {
+      if (document.hidden || isSnsBusy) return;
+      const { dateKey } = getBeijingNow();
+      const response = await fetch("/navi-sync", {
+        method: "POST", redirect: "error", signal: AbortSignal.timeout(5000),
+        headers: { "Content-Type": "application/json", "X-P5-Navi": "1" },
+        body: JSON.stringify({ date: dateKey, schedule: summarizeSlots(dateKey), ack })
+      });
+      if (!response.ok) throw Error("Sync failed");
+      const { event } = await response.json();
+      failed = false;
+      ack = undefined;
+      if (!event || isSnsBusy) return;
+      const id = "mcp-" + event.id;
+      const seen = snsThreadStore.threads.some(th => th.messages.some(m => m.id === id));
+      if (!seen) {
+        const proposals = event.title ? [{
+          id, type: "addSlotTask", title: event.title, slotId: event.slotId, date: event.date
+        }] : [];
+        getActiveSnsThread().messages.push({
+          id, fromMcp: true, role: "assistant", content: event.message,
+          time: "MCP · " + formatBeijingHHMM(getBeijingNow()), proposals
+        });
+        if (!persistActiveSnsThread()) {
+          getActiveSnsThread().messages.pop();
+          throw Error("SNS storage unavailable");
+        }
+        if (currentView === "sns") renderSns(true);
+        else showToast("Navi · SNS 有新消息");
+      }
+      ack = event.id;
+    } catch {
+      if (!failed) showToast("Navi · MCP 同步中断，正在重试");
+      failed = true;
+    } finally {
+      setTimeout(sync, 1500);
+    }
+  }
+  sync();
+}
+
 async function init() {
   aiClient = createAIClient({
     onStoreUpdate(store) {
@@ -4201,6 +4251,12 @@ async function init() {
   aiClient.initConfig();
   refreshChangshaWeather();
 
+  if (location.hostname === "127.0.0.1" && location.pathname === "/navi.html") {
+    if (window.confirm("向本机 MCP 服务共享今日课程和行动，并在当前 SNS 对话接收消息与提案？")) {
+      startNaviInbox();
+    }
+    return;
+  }
   const canUseSW = "serviceWorker" in navigator && (
     window.location.protocol === "https:" ||
     window.location.hostname === "localhost" ||

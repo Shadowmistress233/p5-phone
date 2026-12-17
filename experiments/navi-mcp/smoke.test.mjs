@@ -1,0 +1,61 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import { once } from "node:events";
+import { randomBytes } from "node:crypto";
+import { chromium } from "playwright-core";
+import { Client } from "@modelcontextprotocol/sdk/client/index.js";
+import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
+import { start } from "./server.mjs";
+
+test("MCP → SNS → user confirmation → today's schedule", { timeout: 30000 }, async t => {
+  const token = randomBytes(32).toString("hex");
+  const http = start(token, 0);
+  t.after(() => http.close());
+  await once(http, "listening");
+  const base = "http://127.0.0.1:" + http.address().port;
+  const url = new URL("/mcp", base);
+  assert.equal((await fetch(url, { method: "POST" })).status, 401);
+  assert.equal((await fetch(base + "/navi-sync", { method: "POST" })).status, 403);
+  assert.equal((await fetch(base + "/data/schedule.local.json")).status, 404);
+  const client = new Client({ name: "smoke", version: "1" });
+  await client.connect(new StreamableHTTPClientTransport(url, {
+    requestInit: { headers: { Authorization: "Bearer " + token } }
+  }));
+  t.after(() => client.close());
+  const call = (name, args = {}) => client.callTool({ name, arguments: args });
+  assert.deepEqual((await client.listTools()).tools.map(t => t.name).sort(),
+    ["get_today", "propose_action", "send_navi_message"]);
+  assert.ok((await call("get_today")).isError);
+  const browser = await chromium.launch({ executablePath: process.env.CHROME_BIN || "/usr/bin/chromium" });
+  t.after(() => browser.close());
+  const page = await browser.newPage({ viewport: { width: 402, height: 874 }, deviceScaleFactor: 2 });
+  page.setDefaultTimeout(6000);
+  const errors = [];
+  page.on("pageerror", err => errors.push(err.message));
+  page.on("dialog", dialog => dialog.accept());
+  await page.route("**/*", route => route.request().url().startsWith(base + "/") ? route.continue() : route.abort());
+  const synced = page.waitForResponse(base + "/navi-sync");
+  await page.goto(base + "/navi.html#sns");
+  await synced;
+  await page.click('.nav-item[data-view="sns"]');
+  const today = async () => JSON.parse((await call("get_today")).content[0].text);
+  assert.match((await today()).schedule, /上午/);
+  const proposal = { title: "完成 Cache 实验", slotId: "afternoon", message: "先跑第一个测试，怎么样？" };
+  assert.ok((await call("propose_action", { ...proposal, slotId: "bad" })).isError);
+  assert.ok(!(await call("send_navi_message", { message: "下午留了点空，继续 CS61C 吧。" })).isError);
+  assert.ok(!(await call("propose_action", proposal)).isError);
+  await page.getByText(/下午留了点空/).waitFor();
+  const chip = page.locator(".sns-chip").filter({ hasText: proposal.title });
+  await chip.waitFor();
+  assert.ok(!(await today()).schedule.includes(proposal.title));
+  if (process.env.NAVI_SCREENSHOT) await page.screenshot({ path: process.env.NAVI_SCREENSHOT });
+  await chip.click();
+  await page.getByText("排进下午了。").waitFor();
+  await page.waitForResponse(base + "/navi-sync");
+  assert.match((await today()).schedule, /下午.*完成 Cache 实验/);
+  await page.reload();
+  await page.click('.nav-item[data-view="sns"]');
+  await page.locator(".sns-chip.is-accepted").waitFor();
+  assert.equal(await chip.count(), 1);
+  assert.deepEqual(errors, []);
+});
