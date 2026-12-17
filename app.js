@@ -2813,7 +2813,6 @@ function renderSnsThreadsDrawer() {
   host.innerHTML = "";
 
   const todayKey = getBeijingNow().dateKey;
-  const cnWeekdays = ["日", "一", "二", "三", "四", "五", "六"];
   const avatarSrc = getNaviAvatarSrc();
   const ul = document.createElement("ul");
   ul.className = "sns-thread-group-list";
@@ -2821,24 +2820,18 @@ function renderSnsThreadsDrawer() {
   for (const th of snsThreadStore.threads) {
     const isActive = th.id === activeThread.id;
     const dk = th.dateKey || todayKey;
-    const { month, day, dow } = parseDateKey(dk);
-    const weekdayCn = cnWeekdays[dow] || "";
+    const { month, day } = parseDateKey(dk);
 
     const li = document.createElement("li");
     li.className = `sns-thread-row${isActive ? " is-active" : ""}`;
     li.innerHTML = `
-      <span class="sns-thread-date-tag" aria-hidden="true">
-        <span class="sns-thread-date-num">${month}/${day}</span>
-        <span class="sns-thread-date-dow">${weekdayCn}</span>
-      </span>
+      <span class="sns-thread-date-tag" aria-hidden="true">${month}/${day}</span>
       <div class="sns-thread-strip">
         <button type="button" class="sns-thread-open">
           <span class="sns-thread-avatar-wrap" aria-hidden="true">
             <img class="sns-thread-avatar" src="${escapeHtml(avatarSrc)}" alt="" />
           </span>
-          <span class="sns-thread-bar">
-            <span class="sns-thread-title">${escapeHtml(th.title || "新对话")}</span>
-          </span>
+          <span class="sns-thread-title">${escapeHtml(th.title || "新对话")}</span>
         </button>
         <button type="button" class="sns-thread-del" aria-label="删除对话">×</button>
       </div>
