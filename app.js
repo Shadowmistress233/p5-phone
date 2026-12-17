@@ -809,6 +809,30 @@ function renderToday() {
     if (rulerEl) rulerEl.classList.add("is-hidden");
   }
 
+  // Hand-brushed P5 mission banner (main arc + concrete next step)
+  const missionMainEl = document.getElementById("mission-main-text");
+  const missionSubEl = document.getElementById("mission-sub-text");
+  if (missionMainEl && missionSubEl) {
+    const activeCourses = getQuests().filter((q) => q.status !== "archived" && q.kind === "course");
+    const firstCourse = activeCourses[0];
+    const currentSlotItems = highlightSlotId ? getSlotItems(viewingDateKey, highlightSlotId) : [];
+    const nextUndone = currentSlotItems.find((it) => !it.done);
+
+    if (primaryPalace && computeDaysDiff(viewingDateKey, primaryPalace.targetDate) >= 0) {
+      missionMainEl.textContent = `备战 · ${primaryPalace.title}`;
+    } else {
+      missionMainEl.textContent = "认真地度过学生生活";
+    }
+
+    if (nextUndone) {
+      missionSubEl.textContent = nextUndone.text;
+    } else if (firstCourse) {
+      missionSubEl.textContent = `推进 ${firstCourse.title}（${computeQuestPct(firstCourse)}%）`;
+    } else {
+      missionSubEl.textContent = "挑一件小事推进，然后安心放松";
+    }
+  }
+
   const stream = document.getElementById("slots-stream");
   stream.innerHTML = "";
 
@@ -4164,6 +4188,11 @@ function bindEvents() {
 
   // Palace / Exam countdown queue events
   document.getElementById("btn-open-palace").addEventListener("click", () => {
+    haptic("selection");
+    openPalaceView();
+  });
+
+  document.getElementById("today-mission-brush").addEventListener("click", () => {
     haptic("selection");
     openPalaceView();
   });

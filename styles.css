@@ -103,7 +103,89 @@ a {
 .view-today {
   padding: calc(env(safe-area-inset-top, 14px) + 18px) 0 32px;
   justify-content: flex-start;
-  gap: 28px;
+  gap: 18px;
+}
+
+/* P5 Hand-Brushed Dry-Ink Mission Banner (organic painterly strokes, not rigid boxes) */
+.today-mission-brush {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 0;
+  padding: 0 20px;
+  margin-top: -2px;
+  width: 100%;
+  transition: transform 0.14s ease, opacity 0.14s ease;
+}
+
+.today-mission-brush:active {
+  transform: scale(0.98);
+  opacity: 0.85;
+}
+
+.brush-stroke-row {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  max-width: 100%;
+}
+
+.brush-stroke-top {
+  min-width: 268px;
+  padding: 9px 26px 10px;
+  transform: rotate(-1.1deg);
+  z-index: 2;
+}
+
+.brush-stroke-sub {
+  min-width: 214px;
+  padding: 7px 24px 8px;
+  margin-top: -6px;
+  margin-left: 14px;
+  transform: rotate(0.7deg);
+  z-index: 1;
+}
+
+.brush-stroke-svg {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  pointer-events: none;
+  z-index: 0;
+  filter: drop-shadow(0 3px 0 rgba(0, 0, 0, 0.72));
+}
+
+.brush-stroke-text,
+.brush-stroke-sub-text {
+  position: relative;
+  z-index: 1;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  max-width: 280px;
+}
+
+.brush-stroke-text {
+  font-size: 16px;
+  font-weight: 700;
+  letter-spacing: 0.05em;
+  color: var(--fg);
+}
+
+.brush-bracket {
+  color: var(--fg);
+  font-weight: 700;
+  margin: 0 3px;
+  text-shadow: 1.5px 1.5px 0 var(--red);
+}
+
+.brush-stroke-sub-text {
+  font-size: 13px;
+  font-weight: 600;
+  letter-spacing: 0.04em;
+  color: rgba(255, 255, 255, 0.82);
 }
 
 .today-hero {
