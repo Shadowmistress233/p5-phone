@@ -1,0 +1,6 @@
+{
+  "$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
+  "name": "p5-navi",
+  "version": "0.2.0",
+  "description": "查看 P5 Phone 今日安排，在 Navi 对话中发送消息或待确认的行动提案。"
+}

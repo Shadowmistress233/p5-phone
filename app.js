@@ -4147,9 +4147,10 @@ function attachNativeBridge() {
   notifyReady();
 }
 
-// Only the loopback experiment serves /navi.html. No token or model credentials enter the page.
+// The dedicated experiment page uses a same-origin, HttpOnly session on HTTPS.
 function startNaviInbox() {
   let ack;
+  let expired = false;
   let failed = false;
   async function sync() {
     try {
@@ -4160,6 +4161,11 @@ function startNaviInbox() {
         headers: { "Content-Type": "application/json", "X-P5-Navi": "1" },
         body: JSON.stringify({ date: dateKey, schedule: summarizeSlots(dateKey), ack })
       });
+      if (response.status === 401) {
+        expired = true;
+        showToast("配对已失效，请刷新后重新配对");
+        return;
+      }
       if (!response.ok) throw Error("Sync failed");
       const { event } = await response.json();
       failed = false;
@@ -4187,7 +4193,7 @@ function startNaviInbox() {
       if (!failed) showToast("Navi · MCP 同步中断，正在重试");
       failed = true;
     } finally {
-      setTimeout(sync, 1500);
+      if (!expired) setTimeout(sync, 1500);
     }
   }
   sync();
@@ -4251,8 +4257,8 @@ async function init() {
   aiClient.initConfig();
   refreshChangshaWeather();
 
-  if (location.hostname === "127.0.0.1" && location.pathname === "/navi.html") {
-    if (window.confirm("向本机 MCP 服务共享今日课程和行动，并在当前 SNS 对话接收消息与提案？")) {
+  if ((location.hostname === "127.0.0.1" || location.protocol === "https:") && location.pathname === "/navi.html") {
+    if (window.confirm(`向 ${location.host} 的 MCP 服务共享今日课程和行动，并在当前 SNS 对话接收消息与提案？`)) {
       startNaviInbox();
     }
     return;

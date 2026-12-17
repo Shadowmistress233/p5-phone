@@ -1,3 +1,5 @@
+import { configureRemote } from "./remote.mjs";
+import { readFileSync, renameSync, writeFileSync } from "node:fs";
 import express from "express";
 import { randomUUID } from "node:crypto";
 import { fileURLToPath } from "node:url";
@@ -17,18 +19,32 @@ const result = (value, isError = false) => ({
   content: [{ type: "text", text: JSON.stringify(value) }], isError
 });
 
-export function start(token, port = 8787) {
-  if (!token || token.length < 32) throw Error("Set NAVI_MCP_TOKEN to a random secret (32+ characters)");
+export function start(token, port = 8787, remote) {
+  if (remote) token = null;
+  if (!remote && (!token || token.length < 32)) throw Error("Set NAVI_MCP_TOKEN to a random secret (32+ characters)");
   const app = express();
-  const queue = [];
+  let queue = [];
+  if (remote) {
+    if (!remote.file) throw Error("Missing NAVI_QUEUE_FILE");
+    try { queue = JSON.parse(readFileSync(remote.file, "utf8")); }
+    catch (err) { if (err.code !== "ENOENT") throw err; }
+  }
+  function save(next) {
+    if (remote) {
+      const tmp = remote.file + ".tmp";
+      writeFileSync(tmp, JSON.stringify(next), { mode: 0o600, flush: true });
+      renameSync(tmp, remote.file);
+    }
+    queue = next;
+  }
   let today;
   const fresh = () => today && Date.now() - today.updatedAt < 15000;
 
   function enqueue(event) {
-    if (!fresh()) return result("Open the paired P5 Phone page first", true);
+    if ((!remote || event.title) && !fresh()) return result("Open the paired P5 Phone page first", true);
     if (queue.length >= 20) return result("Inbox full", true);
     const id = randomUUID();
-    queue.push({ id, ...event });
+    save([...queue, { id, ...event }]);
     return result({ id, status: "queued" });
   }
 
@@ -50,17 +66,18 @@ export function start(token, port = 8787) {
   }
 
   app.use((req, res, next) => {
-    const host = "127.0.0.1:" + req.socket.localPort;
-    if (req.headers.host !== host || (req.headers.origin && req.headers.origin !== "http://" + host)) {
+    const origin = remote?.origin ?? "http://127.0.0.1:" + req.socket.localPort;
+    if (req.headers.host !== new URL(origin).host || (req.headers.origin && req.headers.origin !== origin)) {
       return res.sendStatus(403);
     }
-    res.set({ "Cache-Control": "no-store", "X-Frame-Options": "DENY" });
+    res.set({ "Cache-Control": "no-store", "X-Frame-Options": "DENY", "Referrer-Policy": "same-origin" });
     next();
   });
-  app.post("/mcp", (req, res, next) => {
+  const authenticate = remote ? configureRemote(app, remote) : (req, res, next) => {
     if (req.headers.authorization !== "Bearer " + token) return res.sendStatus(401);
     next();
-  }, express.json({ limit: "64kb" }), async (req, res) => {
+  };
+  app.post("/mcp", authenticate, express.json({ limit: "64kb" }), async (req, res) => {
     const server = createServer();
     const transport = new StreamableHTTPServerTransport({ sessionIdGenerator: undefined, enableJsonResponse: true });
     res.on("close", () => void server.close());
@@ -76,7 +93,8 @@ export function start(token, port = 8787) {
     if (!parsed.success) return res.sendStatus(400);
     const { date, schedule, ack } = parsed.data;
     today = { date, schedule, updatedAt: Date.now() };
-    if (ack && queue[0]?.id === ack) queue.shift();
+    const remaining = queue.filter(event => (event !== queue[0] || event.id !== ack) && (!event.date || event.date === date));
+    if (remaining.length !== queue.length) save(remaining);
     res.json({ event: queue[0] ?? null });
   });
 
@@ -91,5 +109,10 @@ export function start(token, port = 8787) {
 }
 
 if (process.argv[1] === fileURLToPath(import.meta.url)) {
-  start(process.env.NAVI_MCP_TOKEN).on("listening", () => console.log("P5 Phone MCP ready on loopback port 8787"));
+  const env = process.env;
+  const remote = env.NAVI_ORIGIN ? {
+    origin: env.NAVI_ORIGIN, redirect: env.NAVI_CALLBACK, owner: env.NAVI_OWNER_KEY,
+    phone: env.NAVI_PHONE_KEY, secret: env.NAVI_CLIENT_SECRET, file: env.NAVI_QUEUE_FILE
+  } : undefined;
+  start(env.NAVI_MCP_TOKEN, 8787, remote).on("listening", () => console.log("P5 Phone MCP ready on loopback port 8787"));
 }

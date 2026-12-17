@@ -1,0 +1,22 @@
+[Unit]
+Description=P5 Phone single-owner Navi MCP
+After=network.target
+
+[Service]
+DynamicUser=yes
+StateDirectory=p5-navi
+StateDirectoryMode=0700
+WorkingDirectory=/opt/p5-phone/experiments/navi-mcp
+EnvironmentFile=/etc/p5-navi.env
+Environment=NODE_ENV=production NAVI_QUEUE_FILE=/var/lib/p5-navi/queue.json
+ExecStart=/usr/bin/env node server.mjs
+Restart=on-failure
+RestartSec=5
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectSystem=strict
+ProtectHome=yes
+UMask=0077
+
+[Install]
+WantedBy=multi-user.target

@@ -1,4 +1,6 @@
-# P5 Phone × MCP 本机实验
+# P5 Phone × MCP 单用户实验
+
+参见 [VPS 部署与 ChatGPT 插件联调](REMOTE.md)。以下步骤仅用于本机测试。
 
 在可信的单用户电脑上用 Node.js 24 启动。Web 主项目仍无需 npm。
 
