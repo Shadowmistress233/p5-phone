@@ -184,11 +184,41 @@
       <!-- Dim Backdrop for Slide-Over Sidebar / Memory Drawer -->
       <div id="sns-backdrop" class="sns-backdrop is-hidden" aria-hidden="true"></div>
 
-      <!-- Full-Height Left Slide-Over Conversation Sidebar -->
+      <!-- Full-Height Left Slide-Over Conversation Sidebar (Authentic P5 Crimson SNS) -->
       <aside id="sns-sidebar" class="sns-sidebar" aria-hidden="true" aria-label="对话管理">
+        <!-- Subtle P5 crimson sakura / geometric backdrop motif -->
+        <svg class="sns-sidebar-bg" viewBox="0 0 320 820" preserveAspectRatio="xMidYMid slice" aria-hidden="true">
+          <g fill="rgba(255, 132, 146, 0.24)">
+            <!-- Top-right blossom -->
+            <g transform="translate(248, 72) rotate(14) scale(1.05)">
+              <path d="M0,-30 C10,-28 16,-14 6,-4 C18,-14 30,-6 28,6 C24,18 10,16 4,6 C12,18 4,32 -8,28 C-18,24 -16,10 -6,4 C-18,12 -30,2 -26,-10 C-22,-20 -10,-16 -4,-6 C-12,-18 -8,-30 0,-30 Z"/>
+            </g>
+            <!-- Mid-right blossom -->
+            <g transform="translate(274, 336) rotate(-18) scale(1.22)">
+              <path d="M0,-30 C10,-28 16,-14 6,-4 C18,-14 30,-6 28,6 C24,18 10,16 4,6 C12,18 4,32 -8,28 C-18,24 -16,10 -6,4 C-18,12 -30,2 -26,-10 C-22,-20 -10,-16 -4,-6 C-12,-18 -8,-30 0,-30 Z"/>
+            </g>
+            <!-- Lower-left blossom -->
+            <g transform="translate(76, 636) rotate(22) scale(1.15)">
+              <path d="M0,-30 C10,-28 16,-14 6,-4 C18,-14 30,-6 28,6 C24,18 10,16 4,6 C12,18 4,32 -8,28 C-18,24 -16,10 -6,4 C-18,12 -30,2 -26,-10 C-22,-20 -10,-16 -4,-6 C-12,-18 -8,-30 0,-30 Z"/>
+            </g>
+            <!-- Drifting petals -->
+            <ellipse cx="142" cy="184" rx="12" ry="6" transform="rotate(-32 142 184)"/>
+            <ellipse cx="48" cy="410" rx="14" ry="7" transform="rotate(28 48 410)"/>
+            <ellipse cx="220" cy="542" rx="11" ry="6" transform="rotate(-24 220 542)"/>
+            <ellipse cx="170" cy="708" rx="10" ry="5" transform="rotate(18 170 708)"/>
+          </g>
+          <!-- Crisp P5 comic white paint dots -->
+          <g fill="rgba(255, 255, 255, 0.72)">
+            <circle cx="24" cy="518" r="3"/>
+            <circle cx="34" cy="526" r="2"/>
+            <circle cx="290" cy="690" r="2.5"/>
+            <circle cx="282" cy="700" r="1.5"/>
+          </g>
+        </svg>
+
         <div class="sns-drawer-head">
-          <span class="sns-drawer-title sns-drawer-title-en">CHATS</span>
-          <button type="button" id="btn-close-sns-sidebar" class="plain-link plain-link-muted" aria-label="关闭">×</button>
+          <span class="sns-drawer-title sns-drawer-title-en"><span class="sns-logo-red">S</span>NS</span>
+          <button type="button" id="btn-close-sns-sidebar" class="sns-close-btn" aria-label="关闭">×</button>
         </div>
 
         <div class="sns-sidebar-actions">

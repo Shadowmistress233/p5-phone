@@ -2813,53 +2813,50 @@ function renderSnsThreadsDrawer() {
   host.innerHTML = "";
 
   const todayKey = getBeijingNow().dateKey;
-  const weekAgoKey = shiftDateKey(todayKey, -6);
-  const groups = [
-    { label: "TODAY", items: [] },
-    { label: "7 DAYS", items: [] },
-    { label: "EARLIER", items: [] }
-  ];
+  const cnWeekdays = ["日", "一", "二", "三", "四", "五", "六"];
+  const avatarSrc = getNaviAvatarSrc();
+  const ul = document.createElement("ul");
+  ul.className = "sns-thread-group-list";
 
   for (const th of snsThreadStore.threads) {
+    const isActive = th.id === activeThread.id;
     const dk = th.dateKey || todayKey;
-    if (dk >= todayKey) groups[0].items.push(th);
-    else if (dk >= weekAgoKey) groups[1].items.push(th);
-    else groups[2].items.push(th);
-  }
+    const { month, day, dow } = parseDateKey(dk);
+    const weekdayCn = cnWeekdays[dow] || "";
 
-  for (const g of groups) {
-    if (g.items.length === 0) continue;
-    const section = document.createElement("div");
-    section.innerHTML = `<div class="sns-thread-group-label">${escapeHtml(g.label)}</div>`;
-    const ul = document.createElement("ul");
-    ul.className = "sns-thread-group-list";
-
-    for (const th of g.items) {
-      const isActive = th.id === activeThread.id;
-      const li = document.createElement("li");
-      li.className = `sns-thread-row${isActive ? " is-active" : ""}`;
-      li.innerHTML = `
+    const li = document.createElement("li");
+    li.className = `sns-thread-row${isActive ? " is-active" : ""}`;
+    li.innerHTML = `
+      <span class="sns-thread-date-tag" aria-hidden="true">
+        <span class="sns-thread-date-num">${month}/${day}</span>
+        <span class="sns-thread-date-dow">${weekdayCn}</span>
+      </span>
+      <div class="sns-thread-strip">
         <button type="button" class="sns-thread-open">
-          <span class="sns-thread-ptr" aria-hidden="true"></span>
-          <span class="sns-thread-title">${escapeHtml(th.title || "新对话")}</span>
+          <span class="sns-thread-avatar-wrap" aria-hidden="true">
+            <img class="sns-thread-avatar" src="${escapeHtml(avatarSrc)}" alt="" />
+          </span>
+          <span class="sns-thread-bar">
+            <span class="sns-thread-title">${escapeHtml(th.title || "新对话")}</span>
+          </span>
         </button>
         <button type="button" class="sns-thread-del" aria-label="删除对话">×</button>
-      `;
-      li.querySelector(".sns-thread-open").addEventListener("click", () => {
-        snsThreadStore.activeThreadId = th.id;
-        saveSnsThreads(snsThreadStore);
-        closeSnsOverlays();
-        haptic("selection");
-        renderSns(true);
-      });
-      li.querySelector(".sns-thread-del").addEventListener("click", () => {
-        deleteSnsThread(th.id);
-      });
-      ul.appendChild(li);
-    }
-    section.appendChild(ul);
-    host.appendChild(section);
+      </div>
+    `;
+    li.querySelector(".sns-thread-open").addEventListener("click", () => {
+      snsThreadStore.activeThreadId = th.id;
+      saveSnsThreads(snsThreadStore);
+      closeSnsOverlays();
+      haptic("selection");
+      renderSns(true);
+    });
+    li.querySelector(".sns-thread-del").addEventListener("click", (ev) => {
+      ev.stopPropagation();
+      deleteSnsThread(th.id);
+    });
+    ul.appendChild(li);
   }
+  host.appendChild(ul);
 }
 
 function renderSnsMemoryDrawer() {
