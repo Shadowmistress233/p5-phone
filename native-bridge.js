@@ -122,6 +122,14 @@ export function sendNativeAIChat(payload) {
   post("ai.chat", payload);
 }
 
+export function sendNativeAIChatStream(payload) {
+  post("ai.chat.stream", payload);
+}
+
+export function cancelNativeAIChat(requestId) {
+  post("ai.chat.cancel", { requestId });
+}
+
 export function openExternalUrl(url) {
   post("openUrl", { url });
 }

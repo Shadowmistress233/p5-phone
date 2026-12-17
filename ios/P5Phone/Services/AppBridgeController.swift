@@ -31,6 +31,44 @@ final class AppBridgeController: ObservableObject {
         }
     }
 
+    @MainActor
+    private final class ChatDeltaBatch {
+        private var content = ""
+        private var thinking = ""
+        private var timer: Task<Void, Never>?
+        private let send: (String, String) -> Void
+
+        init(send: @escaping (String, String) -> Void) {
+            self.send = send
+        }
+
+        func append(_ contentDelta: String, _ thinkingDelta: String) {
+            content += contentDelta
+            thinking += thinkingDelta
+            if content.count + thinking.count >= 24 {
+                flush()
+            } else if timer == nil {
+                timer = Task { [weak self] in
+                    do {
+                        try await Task.sleep(for: .milliseconds(35))
+                    } catch {
+                        return
+                    }
+                    self?.flush()
+                }
+            }
+        }
+
+        func flush() {
+            timer?.cancel()
+            timer = nil
+            guard !content.isEmpty || !thinking.isEmpty else { return }
+            send(content, thinking)
+            content = ""
+            thinking = ""
+        }
+    }
+
     private let calendar = CalendarService()
     private let reminders = RemindersService()
     private let notifications = NotificationService.shared
@@ -38,6 +76,7 @@ final class AppBridgeController: ObservableObject {
     private weak var webView: WKWebView?
     private var isReady = false
     private var pendingActions: [Action] = []
+    private var activeChatTasks: [String: Task<Void, Never>] = [:]
 
     private init() {}
 
@@ -48,6 +87,7 @@ final class AppBridgeController: ObservableObject {
 
     func detach(_ webView: WKWebView) {
         guard self.webView === webView else { return }
+        for task in activeChatTasks.values { task.cancel() }
         resetReadiness(for: webView)
         self.webView = nil
     }
@@ -230,14 +270,22 @@ final class AppBridgeController: ObservableObject {
                 if let error = result.error { fields["error"] = error }
                 send("aiTestResult", fields)
             }
-        case "ai.chat":
+        case "ai.chat.cancel":
             guard let requestId = payload["requestId"] as? String else { return }
+            activeChatTasks[requestId]?.cancel()
+        case "ai.chat", "ai.chat.stream":
+            guard let requestId = payload["requestId"] as? String else { return }
+            if type == "ai.chat.stream", activeChatTasks[requestId] != nil { return }
             guard let systemPrompt = payload["systemPrompt"] as? String,
                   let messages = payload["messages"] as? [[String: String]],
                   messages.allSatisfy({ message in
                       (message["role"] == "user" || message["role"] == "assistant") && message["content"] != nil
                   }) else {
                 send("aiChatResult", ["requestId": requestId, "ok": false, "error": "AI 对话消息格式无效。"])
+                return
+            }
+            if type == "ai.chat.stream" {
+                startChatStream(requestId: requestId, systemPrompt: systemPrompt, messages: messages, webView: webView)
                 return
             }
             Task { [weak self, weak webView] in
@@ -267,6 +315,42 @@ final class AppBridgeController: ObservableObject {
             }
         default:
             break
+        }
+    }
+
+    private func startChatStream(
+        requestId: String, systemPrompt: String, messages: [[String: String]], webView: WKWebView
+    ) {
+        activeChatTasks[requestId] = Task { [weak self, weak webView] in
+            guard let self else { return }
+            defer { activeChatTasks[requestId] = nil }
+
+            let batch = ChatDeltaBatch { [weak self, weak webView] content, thinking in
+                guard let self, let webView, self.webView === webView else { return }
+                send("aiChatDelta", ["requestId": requestId, "delta": content, "thinkingDelta": thinking])
+            }
+            var fields: [String: Any] = ["requestId": requestId, "ok": true]
+            do {
+                let result = try await aiChat.chatStream(systemPrompt: systemPrompt, messages: messages) { content, thinking in
+                    // AIChatService invokes the callback synchronously on the main actor.
+                    MainActor.assumeIsolated { batch.append(content, thinking) }
+                }
+                try Task.checkCancellation()
+                fields["rawReply"] = result.rawReply
+                fields["thinkingText"] = result.thinkingText
+                fields["model"] = result.model
+                fields["latencyMs"] = result.latencyMs
+            } catch is CancellationError {
+                fields["ok"] = false
+                fields["cancelled"] = true
+                fields["error"] = "已停止生成"
+            } catch {
+                fields["ok"] = false
+                fields["error"] = error.localizedDescription
+            }
+            batch.flush()
+            guard let webView, self.webView === webView else { return }
+            send("aiChatResult", fields)
         }
     }
 

@@ -1,4 +1,4 @@
-# P5 Phone — Native Swift ↔ WebView Bridge Contract (V4)
+# P5 Phone — Native Swift ↔ WebView Bridge Contract (V5)
 
 ## 1. Local Asset Serving (Zero CORS, Zero Local Server)
 - Native iOS shell registers a `WKURLSchemeHandler` for scheme `p5app`.
@@ -33,6 +33,8 @@ Every message is a JSON object `{ type: string, ... }`:
 | `ai.models.fetch` | `{ requestId: string, profileId?: string }` | Calls OpenAI-compatible `GET /v1/models` or Gemini `GET /models` via `URLSession` (zero CORS), caches the returned model IDs on that profile, and replies with `aiModelsResult`. |
 | `ai.test` | `{ requestId: string, profileId?: string }` | Sends a lightweight ping completion to the active (or specified) profile via `URLSession`, replies with `aiTestResult`. |
 | `ai.chat` | `{ requestId: string, systemPrompt: string, messages: [{ role: "user" \| "assistant", content: string }] }` | Calls active profile's OpenAI-compatible `/chat/completions` or Gemini `generateContent` via `URLSession`, parses `{ reply, proposals }` with plain-text fallback, and replies with `aiChatResult`. |
+| `ai.chat.stream` | Same fields as `ai.chat`. Use a unique `requestId` for each active stream. | Streams raw Markdown and optional `<proposals>` / `<memory>` tags via OpenAI-compatible or Gemini SSE. Sends batched `aiChatDelta` events followed by `aiChatResult`. |
+| `ai.chat.cancel` | `{ requestId: string }` | Stops the active stream for that ID. Unknown IDs are ignored. |
 | `openUrl` | `{ url: string }` | Opens external URL via `UIApplication.shared.open`. |
 
 ## 3. Swift → JS Events (`window.__P5_NATIVE__.onNativeMessage(payload)`)
@@ -52,5 +54,6 @@ Every message is a JSON object `{ type: string, ... }`:
 | `aiConfigSaved` | `{ ok, activeProfileId, profiles: [...], savedId?, error? }` | Confirms saved/deleted profile state. |
 | `aiModelsResult` | `{ requestId, profileId, ok, models?: [string], error? }` | Populates dynamically discovered model selector in SNS settings. |
 | `aiTestResult` | `{ requestId, ok, latencyMs?, model?, error? }` | Displays connection test latency or error in SNS settings. |
-| `aiChatResult` | `{ requestId, ok, reply?, proposals?, error? }` | Renders AI strategist bubble and selectively acceptable action proposals in SNS. |
+| `aiChatDelta` | `{ requestId, delta: string, thinkingDelta: string }` | Appends the two chunks to the request's reply and thinking text. Either chunk can be empty. |
+| `aiChatResult` | `{ requestId, ok, reply?, proposals?, rawReply?, thinkingText?, model?, latencyMs?, cancelled?, error? }` | `ai.chat` success returns `reply` and `proposals`. Stream success returns the full `rawReply` and `thinkingText` strings, `model`, and `latencyMs` after the last delta. Cancellation returns `ok: false`, `cancelled: true`, and `error: "已停止生成"`. Other failures return `ok: false` and `error`. |
 | `action` | `{ action: "openMap" \| "addTask" \| "stepQuest" \| "openToday", ... }` | Executes Shortcut / URL / notification tap action immediately. |
