@@ -17,7 +17,7 @@
   --red-district: #2E080D;
   --yellow: #FFE600;
   --font-display: "Anton", "Impact", "Arial Black", sans-serif;
-  --font-sans: "PingFang SC", -apple-system, BlinkMacSystemFont, "SF Pro Text", "Hiragino Sans GB", sans-serif;
+  --font-sans: "MiSans", "PingFang SC", -apple-system, BlinkMacSystemFont, "SF Pro Text", "Hiragino Sans GB", sans-serif;
   --nav-height: 62px;
   --nav-total: calc(var(--nav-height) + env(safe-area-inset-bottom, 0px));
 }
@@ -37,6 +37,7 @@ body {
   background: var(--bg);
   color: var(--fg);
   font-family: var(--font-sans);
+  font-synthesis-weight: none;
   overflow: hidden;
   overscroll-behavior: none;
   -webkit-font-smoothing: antialiased;

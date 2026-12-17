@@ -76,10 +76,10 @@ if (missingIds.length === 0) {
 }
 
 // 4. AGENTS.md guardrails (prevent known regressions)
-if (/--font-sans:\s*"PingFang SC"/.test(cssText)) {
-  pass("Guardrail: PingFang SC is primary --font-sans");
+if (/--font-sans:\s*"MiSans",\s*"PingFang SC"/.test(cssText) && !/Noto Sans SC/.test(cssText)) {
+  pass("Guardrail: MiSans (real weights) + PingFang SC fallback is active");
 } else {
-  fail("Guardrail violation: --font-sans must place \"PingFang SC\" first");
+  fail("Guardrail violation: --font-sans must use \"MiSans\", \"PingFang SC\" without Noto Sans SC");
 }
 
 if (!/assets\/landmarks\/[^"]+loading="lazy"/.test(appText)) {
