@@ -1,6 +1,6 @@
 import express from "express";
 import { randomBytes, timingSafeEqual } from "node:crypto";
-import { mcpAuthRouter } from "@modelcontextprotocol/sdk/server/auth/router.js";
+import { createOAuthMetadata, mcpAuthRouter } from "@modelcontextprotocol/sdk/server/auth/router.js";
 import { InvalidGrantError, InvalidRequestError } from "@modelcontextprotocol/sdk/server/auth/errors.js";
 
 const nonce = () => randomBytes(32).toString("hex");
@@ -73,7 +73,26 @@ export function configureRemote(app, { origin, redirect, owner, phone, secret })
       return issueTokens();
     }
   };
-  app.use(mcpAuthRouter({ provider, issuerUrl: issuer, resourceServerUrl: resource, scopesSupported: [scope] }));
+  const options = { provider, issuerUrl: issuer, resourceServerUrl: resource, scopesSupported: [scope] };
+  // RFC 9207 lets ChatGPT use a stable callback before a connection ID exists.
+  app.get("/.well-known/oauth-authorization-server", (_, res) => {
+    res.set("Access-Control-Allow-Origin", "*").json({
+      ...createOAuthMetadata(options),
+      token_endpoint_auth_methods_supported: ["client_secret_post"],
+      authorization_response_iss_parameter_supported: true
+    });
+  });
+  app.use("/authorize", (_, res, next) => {
+    // The SDK redirects errors after checking the registered return URL.
+    const sendRedirect = res.redirect.bind(res);
+    res.redirect = (status, target) => {
+      const url = new URL(target);
+      url.searchParams.set("iss", issuer.href);
+      return sendRedirect(status, url.href);
+    };
+    next();
+  });
+  app.use(mcpAuthRouter(options));
   const formData = express.urlencoded({ extended: false, limit: "2kb" });
   app.post("/approve/:id", formData, (req, res) => {
     const entry = pending.get(req.params.id);
@@ -84,6 +103,7 @@ export function configureRemote(app, { origin, redirect, owner, phone, secret })
     codes.set(code, { codeChallenge: entry.codeChallenge, until: Date.now() + 60000 });
     const url = new URL(redirect);
     url.searchParams.set("code", code);
+    url.searchParams.set("iss", issuer.href);
     if (entry.state) url.searchParams.set("state", entry.state);
     res.redirect(303, url.href);
   });

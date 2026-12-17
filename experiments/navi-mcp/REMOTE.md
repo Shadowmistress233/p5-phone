@@ -52,3 +52,13 @@ Caddy 独立站点可使用 `reverse_proxy 127.0.0.1:8787`，在代理块内设�
 手机会话最长一天，重新配对会替换旧会话。访问令牌有效一小时，刷新令牌每次轮换，有效期 30 天。重启服务会撤销所有会话和令牌，须重新配对授权。日程快照只驻留内存，15 秒后不可查询。纯文本可离线排队，提案需新鲜日程，队列上限 20 条。停用时停止服务并移除该站点代理，另行处理持久队列。
 
 [ChatGPT 插件页](https://chatgpt.com/plugins) 若有 **+ → Add custom MCP server**，可填写上述参数，再选 **Create as a plugin**。plugin 目录提供便携清单模板，使用前在副本中将 mcp.json 的 navi.example.org 换成实际域名。此模板供私有联调，认证参数在连接界面填写，不用于公开上架。不要在清单里填写任何密钥。创建连接后还需验证个人 dot 是否能看见该插件。
+
+## 已预置 p5-phone-mcp 的 Mac 部署
+
+若目标已有专用部署账号及从 /opt/p5-phone-mcp 执行 npm start 的 p5-phone-mcp.service，使用本节替代上方的通用 systemd 模板。先确认 Mac 已验证 SSH 主机指纹，备份好 ~/.config/p5-navi/keys.env（首次运行会生成）。从本分支干净检出执行：
+
+```sh
+bash experiments/navi-mcp/deploy-mac.sh
+```
+
+脚本使用当前提交和本机已有的专用 SSH 密钥，仅传送运行资源及实验目录，生成独立版本并切换 current。默认使用 ChatGPT 稳定回调地址，如果管理页面提供了连接专属地址，通过 NAVI_CALLBACK 指定。服务重启会要求重新配对。不要将 keys.env 上传到 Git 或粘贴到聊天。服务器各版本目录中的 .env 亦须保密。

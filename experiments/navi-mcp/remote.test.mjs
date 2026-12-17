@@ -13,7 +13,7 @@ test("remote OAuth, paired browser, offline delivery and restart", async t => {
   const key = () => randomBytes(32).toString("hex");
   const host = "navi.example.org";
   const origin = "https://" + host;
-  const redirect = "https://chatgpt.com/connector/oauth/test";
+  const redirect = "https://chatgpt.com/connector_platform_oauth_redirect";
   const remote = { origin, redirect, secret: key(), owner: key(), phone: key(), file: dir + "/queue" };
   let service;
   async function restart() {
@@ -74,11 +74,19 @@ test("remote OAuth, paired browser, offline delivery and restart", async t => {
     await page.click("button");
     return response;
   }
+  const oauth = JSON.parse((await send("/.well-known/oauth-authorization-server")).text);
+  assert.equal(oauth.authorization_response_iss_parameter_supported, true);
+  assert.equal(oauth.issuer, meta.authorization_servers[0]);
+  const invalid = new URLSearchParams(query);
+  invalid.set("scope", "other");
+  const denied = await send("/authorize?" + invalid);
+  assert.equal(new URL(denied.headers.location).searchParams.get("iss"), oauth.issuer);
   const authorization = await submit("/authorize?" + query, remote.owner);
   assert.equal(authorization.status(), 303);
   const callback = new URL(redirectLocation);
   assert.equal((await submit("/navi.html", remote.phone)).status(), 303);
   assert.equal(callback.searchParams.get("state"), "test");
+  assert.equal(callback.searchParams.get("iss"), oauth.issuer);
   const credentials = { client_id: "p5-navi", client_secret: remote.secret, resource };
   const grant = { ...credentials, code: callback.searchParams.get("code"),
     grant_type: "authorization_code", code_verifier: verifier, redirect_uri: redirect };
