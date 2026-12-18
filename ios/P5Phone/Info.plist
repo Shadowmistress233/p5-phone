@@ -33,6 +33,11 @@
             </array>
         </dict>
     </array>
+    <key>NSAppTransportSecurity</key>
+    <dict>
+        <key>NSAllowsLocalNetworking</key>
+        <true/>
+    </dict>
     <key>NSCalendarsFullAccessUsageDescription</key>
     <string>允许 P5 Phone 读取系统日历，把课表和日程同步到「今日」，并在你选择时添加日程。</string>
     <key>NSCalendarsUsageDescription</key>
