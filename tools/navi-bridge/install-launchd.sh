@@ -10,7 +10,8 @@ LABEL="com.p5phone.navi-bridge"
 PORT="${NAVI_BRIDGE_PORT:-8790}"
 T3_PROJECT="${NAVI_BRIDGE_T3_PROJECT:-${HOME}/p5-navi-workspace}"
 T3_DEFAULT_PROVIDER="${NAVI_BRIDGE_T3_DEFAULT_PROVIDER-antigravity}"
-T3_DEFAULT_MODEL="${NAVI_BRIDGE_T3_DEFAULT_MODEL-gemini-4-hydrogen}"
+T3_DEFAULT_MODEL="${NAVI_BRIDGE_T3_DEFAULT_MODEL-gemini-helium}"
+T3_DEFAULT_OPTIONS="${NAVI_BRIDGE_T3_DEFAULT_OPTIONS-thought_level=medium}"
 NODE_BIN="${NODE_BIN:-$(command -v node || true)}"
 T3_BIN="${T3_BIN:-}"
 
@@ -69,6 +70,11 @@ if [[ -n "${T3_DEFAULT_PROVIDER}" && -n "${T3_DEFAULT_MODEL}" ]]; then
     <string>$(xml_escape "${T3_DEFAULT_PROVIDER}")</string>
     <key>NAVI_BRIDGE_T3_DEFAULT_MODEL</key>
     <string>$(xml_escape "${T3_DEFAULT_MODEL}")</string>"
+  if [[ -n "${T3_DEFAULT_OPTIONS}" ]]; then
+    DEFAULT_MODEL_PLIST="${DEFAULT_MODEL_PLIST}
+    <key>NAVI_BRIDGE_T3_DEFAULT_OPTIONS</key>
+    <string>$(xml_escape "${T3_DEFAULT_OPTIONS}")</string>"
+  fi
 fi
 
 cat > "${PLIST_PATH}" << EOF
@@ -134,10 +140,13 @@ launchctl bootstrap "${DOMAIN}" "${PLIST_PATH}"
 
 HEALTH_URL="http://127.0.0.1:${PORT}/health"
 for _ in $(seq 1 50); do
-  if BODY="$(curl -sf --max-time 2 "${HEALTH_URL}" 2>/dev/null)" && [[ "${BODY}" == *'"t3"'* ]]; then
-    echo "OK: ${LABEL} running on 127.0.0.1:${PORT} -> ${BODY}"
-    echo "Logs: ${OUT_LOG} | ${ERR_LOG}"
-    exit 0
+  INFO="$(launchctl print "${DOMAIN}/${LABEL}" 2>/dev/null || true)"
+  if [[ "${INFO}" == *"state = running"* && "${INFO}" =~ pid\ =\ [0-9]+ ]]; then
+    if BODY="$(curl -sf --max-time 2 "${HEALTH_URL}" 2>/dev/null)" && [[ "${BODY}" == '{"ok":true,"backends":["t3"]}' ]]; then
+      echo "OK: ${LABEL} running on 127.0.0.1:${PORT} -> ${BODY}"
+      echo "Logs: ${OUT_LOG} | ${ERR_LOG}"
+      exit 0
+    fi
   fi
   sleep 0.1
 done

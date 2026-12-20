@@ -40,7 +40,12 @@ const T3_TIMEOUT_MS = clampTimeoutMs(process.env.NAVI_BRIDGE_T3_TIMEOUT_MS, 1100
 const T3_POLL_INTERVAL_MS = 400;
 const T3_DEFAULT_PROVIDER = (process.env.NAVI_BRIDGE_T3_DEFAULT_PROVIDER || "").trim();
 const T3_DEFAULT_MODEL = (process.env.NAVI_BRIDGE_T3_DEFAULT_MODEL || "").trim();
+const T3_DEFAULT_OPTIONS = parseT3Options(process.env.NAVI_BRIDGE_T3_DEFAULT_OPTIONS);
 const T3_OPTIONS = parseT3Options(process.env.NAVI_BRIDGE_T3_OPTIONS);
+const T3_SLIM_PROMPT = process.env.NAVI_BRIDGE_T3_SLIM_PROMPT !== undefined
+  ? parseEnvBool(process.env.NAVI_BRIDGE_T3_SLIM_PROMPT)
+  : true;
+const T3_MAX_SESSIONS = 100;
 const T3_ONLY = parseEnvBool(process.env.NAVI_BRIDGE_ONLY_T3);
 const DEFAULT_MODEL = (
   process.env.NAVI_BRIDGE_DEFAULT_MODEL ||
@@ -59,6 +64,7 @@ const MODELS = [
 
 const DEFAULT_T3_MODELS = [
   { id: "t3/default", owned_by: "t3" },
+  { id: "t3/antigravity/gemini-helium", owned_by: "t3" },
   { id: "t3/antigravity/gemini-4-hydrogen", owned_by: "t3" },
   { id: "t3/antigravity/gemini-4-neon", owned_by: "t3" },
   { id: "t3/codex/gpt-6.2-sol", owned_by: "t3" },
@@ -157,7 +163,8 @@ function findBin(candidates) {
 }
 
 function ensureToken() {
-  if (process.env.NAVI_BRIDGE_TOKEN) return process.env.NAVI_BRIDGE_TOKEN.trim();
+  const envToken = String(process.env.NAVI_BRIDGE_TOKEN || "").trim();
+  if (envToken.length >= 16) return envToken;
   fs.mkdirSync(CONFIG_DIR, { recursive: true, mode: 0o700 });
   if (fs.existsSync(TOKEN_FILE)) {
     const existing = fs.readFileSync(TOKEN_FILE, "utf8").trim();
@@ -263,7 +270,27 @@ function buildCliPrompt(messages) {
   return sections.join("\n");
 }
 
-function buildT3Prompt(messages, { isNewThread }) {
+function extractP5LiveHeader(systemText) {
+  const text = String(systemText || "");
+  if (!text.startsWith("你是「Navi」") || !text.includes("=== 此刻真实状态（北京时间） ===")) {
+    return null;
+  }
+  const lines = text.split(/\r?\n/);
+  const startIdx = lines.findIndex((l) => l.includes("=== 此刻真实状态（北京时间） ==="));
+  if (startIdx === -1) return null;
+  const picked = [];
+  for (let i = startIdx + 1; i < Math.min(lines.length, startIdx + 6); i += 1) {
+    const line = lines[i].trim();
+    if (!line) continue;
+    if (line.startsWith("时间：") || line.startsWith("长沙天气：") || line.startsWith("天气：")) {
+      picked.push(line);
+    }
+    if (picked.length >= 2) break;
+  }
+  return picked.length > 0 ? picked.join(" | ") : null;
+}
+
+function buildT3Prompt(messages, { isNewThread, lastSystemHash = null } = {}) {
   const list = Array.isArray(messages) ? messages : [];
   const systemParts = [];
   const dialogue = [];
@@ -279,6 +306,12 @@ function buildT3Prompt(messages, { isNewThread }) {
     }
   }
 
+  const systemText = systemParts.join("\n\n");
+  const systemHash = systemText
+    ? crypto.createHash("sha256").update(systemText).digest("hex").slice(0, 16)
+    : null;
+  const p5LiveHeader = T3_SLIM_PROMPT ? extractP5LiveHeader(systemText) : null;
+
   if (!isNewThread) {
     let latest = null;
     for (let i = dialogue.length - 1; i >= 0; i -= 1) {
@@ -289,14 +322,38 @@ function buildT3Prompt(messages, { isNewThread }) {
     }
     if (!latest && dialogue.length > 0) latest = dialogue[dialogue.length - 1];
     const userText = latest ? latest.text : "";
-    if (systemParts.length > 0) {
-      return `<LIVE_SYSTEM_CONTEXT>\n${systemParts.join("\n\n")}\n</LIVE_SYSTEM_CONTEXT>\n\n${userText}`.trim();
+    if (p5LiveHeader) {
+      return {
+        prompt: `[此刻] ${p5LiveHeader}\n\n${userText}`.trim(),
+        systemHash
+      };
     }
-    return userText;
+    if (systemText && systemHash && systemHash !== lastSystemHash) {
+      return {
+        prompt: `<LIVE_SYSTEM_CONTEXT>\n${systemText}\n</LIVE_SYSTEM_CONTEXT>\n\n${userText}`.trim(),
+        systemHash
+      };
+    }
+    return { prompt: userText, systemHash };
   }
 
-  if (systemParts.length === 0 && dialogue.length === 1) {
-    return dialogue[0].text;
+  if (p5LiveHeader) {
+    if (dialogue.length > 1) {
+      const rendered = dialogue.map((d) => `${d.role === "assistant" ? "[Navi]" : "[User]"}: ${d.text}`);
+      return {
+        prompt: `[此刻状态] ${p5LiveHeader}\n\n<CONVERSATION>\n${rendered.join("\n\n")}\n</CONVERSATION>\n\n回复最新 [User] 消息：`,
+        systemHash
+      };
+    }
+    const single = dialogue[0]?.text || "";
+    return {
+      prompt: `[此刻状态] ${p5LiveHeader}\n\n${single}`.trim(),
+      systemHash
+    };
+  }
+
+  if (!systemText && dialogue.length === 1) {
+    return { prompt: dialogue[0].text, systemHash };
   }
 
   const sections = [
@@ -306,8 +363,8 @@ function buildT3Prompt(messages, { isNewThread }) {
     "- Output only the direct assistant reply (plus any <proposals> or <memory> blocks requested by <SYSTEM_INSTRUCTIONS>). No bridge preamble."
   ];
 
-  if (systemParts.length > 0) {
-    sections.push("\n<SYSTEM_INSTRUCTIONS>\n" + systemParts.join("\n\n") + "\n</SYSTEM_INSTRUCTIONS>");
+  if (systemText) {
+    sections.push("\n<SYSTEM_INSTRUCTIONS>\n" + systemText + "\n</SYSTEM_INSTRUCTIONS>");
   }
 
   if (dialogue.length > 1) {
@@ -318,7 +375,7 @@ function buildT3Prompt(messages, { isNewThread }) {
     sections.push("\n" + dialogue[0].text);
   }
 
-  return sections.join("\n");
+  return { prompt: sections.join("\n"), systemHash };
 }
 
 function validateSafeId(value, label) {
@@ -363,14 +420,29 @@ function parseBackendModel(rawModel) {
     }
     return { backend: "t3", provider, model, displayModel: cleaned };
   }
+  const safeSlug = /^[A-Za-z0-9._:@/-]+$/;
   if (cleaned.startsWith("codex/")) {
-    return { backend: "codex", model: cleaned.slice("codex/".length) || "gpt-6.2-sol" };
+    const model = cleaned.slice("codex/".length) || "gpt-6.2-sol";
+    if (model.startsWith("-") || !safeSlug.test(model)) {
+      return { backend: "codex", invalid: "Invalid codex model slug." };
+    }
+    return { backend: "codex", model };
   }
   if (cleaned.startsWith("agy/")) {
-    return { backend: "agy", model: cleaned.slice("agy/".length) || "gemini-4-hydrogen-medium" };
+    const model = cleaned.slice("agy/".length) || "gemini-4-hydrogen-medium";
+    if (model.startsWith("-") || !safeSlug.test(model)) {
+      return { backend: "agy", invalid: "Invalid agy model slug." };
+    }
+    return { backend: "agy", model };
   }
   if (cleaned.startsWith("gpt-")) {
+    if (!safeSlug.test(cleaned)) {
+      return { backend: "codex", invalid: "Invalid model slug." };
+    }
     return { backend: "codex", model: cleaned };
+  }
+  if (cleaned.startsWith("-") || !safeSlug.test(cleaned)) {
+    return { backend: "agy", invalid: "Invalid model slug." };
   }
   return { backend: "agy", model: cleaned };
 }
@@ -464,7 +536,7 @@ function runAgy({ model, prompt, onDelta, onThinking, signal }) {
         return;
       }
       if (code !== 0 && !streamedText && !finalResponse) {
-        reject(new Error(`agy exited with code ${code}: ${stderrText.trim().slice(0, 280)}`));
+        reject(new Error(`agy exited with code ${code}: ${redactDiagnostic(stderrText)}`));
         return;
       }
       if (!streamedText && finalResponse) {
@@ -555,7 +627,7 @@ function runCodex({ model, prompt, onDelta, onThinking, signal }) {
         return;
       }
       if (code !== 0 && !fullText) {
-        reject(new Error(`codex exited with code ${code}: ${stderrText.trim().slice(0, 280)}`));
+        reject(new Error(`codex exited with code ${code}: ${redactDiagnostic(stderrText)}`));
         return;
       }
       resolve({ text: fullText.trim(), aborted: false });
@@ -633,6 +705,9 @@ function logT3Diagnostic(context, res, extra = {}) {
 }
 
 function execT3(subcommand, subArgs, { stdinText = null, signal, timeoutMs = T3_TIMEOUT_MS } = {}) {
+  if (signal?.aborted) {
+    return Promise.resolve({ code: null, stdout: "", stderr: "", json: null, aborted: true, timedOut: false });
+  }
   return new Promise((resolve, reject) => {
     const safeTimeout = clampTimeoutMs(timeoutMs, T3_TIMEOUT_MS);
     const args = ["thread", subcommand, ...(T3_BASE_DIR ? ["--base-dir", T3_BASE_DIR] : []), ...subArgs];
@@ -781,10 +856,18 @@ function saveT3State(state) {
   fs.renameSync(tmpPath, T3_STATE_FILE);
 }
 
+function pruneT3Sessions(sessions) {
+  const entries = Object.entries(sessions || {});
+  if (entries.length <= T3_MAX_SESSIONS) return sessions;
+  entries.sort((a, b) => Date.parse(b[1]?.updatedAt || 0) - Date.parse(a[1]?.updatedAt || 0));
+  return Object.fromEntries(entries.slice(0, T3_MAX_SESSIONS));
+}
+
 function updateT3State(mutator) {
   const current = loadT3State();
   const changed = mutator(current);
   if (changed !== false) {
+    current.sessions = pruneT3Sessions(current.sessions);
     saveT3State(current);
   }
   return current;
@@ -883,11 +966,34 @@ function collectExactRunAssistantText(messages, expectedRunId) {
   return parts.join("\n\n").trim();
 }
 
+const TERMINAL_T3_STATUSES = new Set([
+  "completed", "done", "idle", "failed", "error", "cancelled", "canceled", "interrupted", "stopped"
+]);
+
+function remainingTimeout(deadlineMs, capMs = T3_TIMEOUT_MS) {
+  const rem = deadlineMs - Date.now();
+  if (rem <= 0) {
+    throw makeTimeoutError(`t3 thread timed out after ${T3_TIMEOUT_MS}ms`);
+  }
+  return Math.min(capMs, rem);
+}
+
+function isWaitingForInputResult(res, info) {
+  return Boolean(
+    res &&
+    res.code === 2 &&
+    res.json &&
+    typeof res.json === "object" &&
+    !info?.error &&
+    (info?.runId || /input|pending|wait/i.test(info?.status || ""))
+  );
+}
+
 async function fetchExactRunViaShow(threadId, expectedRunId, { signal, timeoutMs = 15000 } = {}) {
   if (!expectedRunId) {
     throw new Error("t3 returned no runId for reply lookup");
   }
-  const showRes = await execT3("show", ["--messages", "20", "--json", threadId], { signal, timeoutMs });
+  const showRes = await execT3("show", ["--messages", "50", "--json", threadId], { signal, timeoutMs });
   if (showRes.aborted) {
     return { aborted: true, text: "", error: null, thread: null };
   }
@@ -924,18 +1030,21 @@ function delayWithAbort(ms, signal) {
 }
 
 async function waitForT3Run(threadId, runId, { signal, deadlineMs }) {
+  let sawRun = false;
+  let polls = 0;
+  const startupGraceUntil = Date.now() + 4000;
+  let emptyFlushGraceUntil = 0;
+
   while (true) {
     if (signal?.aborted) {
       return { text: "", threadId, runId, aborted: true };
     }
-    const remaining = deadlineMs - Date.now();
-    if (remaining <= 0) {
-      throw makeTimeoutError(`t3 thread timed out after ${T3_TIMEOUT_MS}ms`);
-    }
-    const showRes = await execT3("show", ["--messages", "20", "--json", threadId], {
+    const showTimeout = remainingTimeout(deadlineMs, 15000);
+    const showRes = await execT3("show", ["--messages", "50", "--json", threadId], {
       signal,
-      timeoutMs: Math.min(15000, Math.max(5000, remaining))
+      timeoutMs: Math.max(5000, showTimeout)
     });
+    polls += 1;
     if (showRes.aborted) {
       return { text: "", threadId, runId, aborted: true };
     }
@@ -949,14 +1058,15 @@ async function waitForT3Run(threadId, runId, { signal, deadlineMs }) {
 
     const data = showRes.json;
     const thread = data.thread && typeof data.thread === "object" ? data.thread : null;
-    const status = typeof thread?.status === "string" ? thread.status : "";
+    const status = typeof thread?.status === "string" ? thread.status.toLowerCase() : "";
     const activeRunId = typeof thread?.activeRunId === "string" ? thread.activeRunId : null;
     const latestRunId = typeof thread?.latestRunId === "string" ? thread.latestRunId : null;
     const pendingCount = Number(thread?.pendingRequestCount || 0);
     const text = collectExactRunAssistantText(data.messages, runId);
 
-    const runStillActive = activeRunId === runId ||
-      (latestRunId === runId && (status === "running" || status === "queued" || status === "pending" || !status));
+    if (activeRunId === runId || latestRunId === runId || Boolean(text)) {
+      sawRun = true;
+    }
 
     if (pendingCount > 0 && (activeRunId === runId || latestRunId === runId)) {
       return {
@@ -967,19 +1077,31 @@ async function waitForT3Run(threadId, runId, { signal, deadlineMs }) {
       };
     }
 
-    if (!runStillActive) {
+    const isTerminal = activeRunId !== runId && (
+      TERMINAL_T3_STATUSES.has(status) ||
+      (latestRunId && latestRunId !== runId)
+    );
+
+    if (sawRun && isTerminal) {
       if ((status === "failed" || status === "error") && latestRunId === runId) {
         logT3Diagnostic("run-failed", showRes);
         throw new Error("t3 thread run failed");
       }
-      if (data.error && !text) {
+      if (data.error && !text && latestRunId === runId) {
         logT3Diagnostic("run-error", showRes);
         throw new Error("t3 thread run failed");
       }
-      if (!text) {
+      if (text) {
+        return { text, threadId, runId, aborted: false };
+      }
+      if (!emptyFlushGraceUntil) {
+        emptyFlushGraceUntil = Date.now() + 3000;
+      }
+      if (Date.now() >= emptyFlushGraceUntil) {
         throw new Error("t3 returned an empty reply");
       }
-      return { text, threadId, runId, aborted: false };
+    } else if (!sawRun && polls >= 3 && Date.now() >= startupGraceUntil) {
+      throw new Error("t3 returned an empty reply");
     }
 
     const waitMs = Math.min(T3_POLL_INTERVAL_MS, Math.max(50, deadlineMs - Date.now()));
@@ -1030,13 +1152,30 @@ function isMissingDefaultModelError(res) {
   return /no default model|pass modelSelection/i.test(extractT3ErrorText(res));
 }
 
-function buildT3ModelFlags(provider, model) {
+function buildT3ModelFlags(provider, model, options = T3_OPTIONS) {
   if (!provider || !model) return [];
   const flags = ["--provider", provider, "--model", model];
-  for (const opt of T3_OPTIONS) {
+  for (const opt of options || []) {
     flags.push("--option", opt);
   }
   return flags;
+}
+
+async function preflightT3(t3Options, signal, deadlineMs) {
+  if (T3_FIXED_THREAD_ID && t3Options.explicitThreadId && t3Options.explicitThreadId !== T3_FIXED_THREAD_ID) {
+    throw makeHttpError("Requested thread id does not match configured fixed thread", 403);
+  }
+  if (t3Options.explicitThreadId) {
+    const check = await verifyThreadInProject(t3Options.explicitThreadId, {
+      signal,
+      timeoutMs: remainingTimeout(deadlineMs, 15000)
+    });
+    if (check.aborted) return { aborted: true };
+    if (!check.ok) {
+      throw makeHttpError("Requested thread id does not belong to the configured T3 project", 403);
+    }
+  }
+  return { aborted: false };
 }
 
 // Note: Official `t3 thread` CLI has no `interrupt` subcommand. Killing local `t3` waits stops
@@ -1049,29 +1188,34 @@ async function runT3({
   sessionKey,
   explicitThreadId,
   forceNewThread,
+  deadlineMs = Date.now() + T3_TIMEOUT_MS,
+  skipPreflight = false,
   onDelta,
   signal
 }) {
-  if (T3_FIXED_THREAD_ID && explicitThreadId && explicitThreadId !== T3_FIXED_THREAD_ID) {
-    throw makeHttpError("Requested thread id does not match configured fixed thread", 403);
+  if (!skipPreflight) {
+    const pf = await preflightT3({ explicitThreadId }, signal, deadlineMs);
+    if (pf.aborted) return { text: "", threadId: explicitThreadId || null, runId: null, aborted: true };
   }
 
   const isManagedSession = !explicitThreadId && !T3_FIXED_THREAD_ID;
+
   const startAndPersist = async () => {
-    const prompt = buildT3Prompt(messages, { isNewThread: true });
+    const { prompt, systemHash } = buildT3Prompt(messages, { isNewThread: true });
     const title = sessionKey === "default" ? "P5 Navi" : `P5 Navi (${sessionKey})`;
     // Omit --wait so we capture and persist threadId immediately before waiting via `show`.
-    const runStart = (useProvider, useModel) => execT3("start", [
+    const runStart = (useProvider, useModel, useOptions) => execT3("start", [
       "--title", title,
-      ...buildT3ModelFlags(useProvider, useModel),
+      ...buildT3ModelFlags(useProvider, useModel, useOptions),
       "--json",
       T3_PROJECT,
       "-"
-    ], { stdinText: prompt, signal, timeoutMs: T3_TIMEOUT_MS });
+    ], { stdinText: prompt, signal, timeoutMs: remainingTimeout(deadlineMs, T3_TIMEOUT_MS) });
 
     let usedProvider = provider || null;
     let usedModel = model || null;
-    let startRes = await runStart(usedProvider, usedModel);
+    let usedOptions = usedProvider && usedModel ? T3_OPTIONS : [];
+    let startRes = await runStart(usedProvider, usedModel, usedOptions);
     if (
       !startRes.aborted &&
       !startRes.timedOut &&
@@ -1084,7 +1228,8 @@ async function runT3({
       if (fallback) {
         usedProvider = fallback.provider;
         usedModel = fallback.model;
-        startRes = await runStart(usedProvider, usedModel);
+        usedOptions = T3_DEFAULT_OPTIONS;
+        startRes = await runStart(usedProvider, usedModel, usedOptions);
       }
     }
     if (startRes.aborted) {
@@ -1109,6 +1254,8 @@ async function runT3({
           project: T3_PROJECT,
           provider: usedProvider,
           model: usedModel,
+          optionsKey: usedOptions.join(","),
+          lastSystemHash: systemHash,
           updatedAt: new Date().toISOString()
         };
       });
@@ -1127,9 +1274,12 @@ async function runT3({
     const threadId = info.threadId || fallbackThreadId || null;
     let replyText = info.replyText;
 
-    if (subRes.code === 2) {
+    if (isWaitingForInputResult(subRes, info)) {
       if (!replyText && threadId && info.runId) {
-        const shown = await fetchExactRunViaShow(threadId, info.runId, { signal });
+        const shown = await fetchExactRunViaShow(threadId, info.runId, {
+          signal,
+          timeoutMs: remainingTimeout(deadlineMs, 15000)
+        });
         if (shown.aborted) return { text: "", threadId, runId: info.runId, aborted: true };
         replyText = shown.text;
       }
@@ -1155,7 +1305,10 @@ async function runT3({
     }
 
     if (!replyText && threadId) {
-      const shown = await fetchExactRunViaShow(threadId, info.runId, { signal });
+      const shown = await fetchExactRunViaShow(threadId, info.runId, {
+        signal,
+        timeoutMs: remainingTimeout(deadlineMs, 15000)
+      });
       if (shown.aborted) return { text: "", threadId, runId: info.runId, aborted: true };
       replyText = shown.text;
       if (!replyText && shown.error) {
@@ -1176,11 +1329,6 @@ async function runT3({
   let freshRun = null;
 
   if (explicitThreadId) {
-    const check = await verifyThreadInProject(explicitThreadId, { signal });
-    if (check.aborted) return { text: "", threadId: explicitThreadId, runId: null, aborted: true };
-    if (!check.ok) {
-      throw makeHttpError("Requested thread id does not belong to the configured T3 project", 403);
-    }
     targetThreadId = explicitThreadId;
   } else if (T3_FIXED_THREAD_ID) {
     targetThreadId = T3_FIXED_THREAD_ID;
@@ -1210,92 +1358,133 @@ async function runT3({
     freshRun = resolved.freshRun;
   }
 
-  // Phase 2: serialize waiting, configure, and send by resolved threadId (never cross-locked).
-  return await withT3Lock(`thread:${targetThreadId}`, signal, async () => {
-    if (freshRun) {
-      const waited = await waitForT3Run(freshRun.threadId, freshRun.runId, {
-        signal,
-        deadlineMs: Date.now() + T3_TIMEOUT_MS
-      });
-      if (!waited.aborted && waited.text) {
-        onDelta?.(waited.text);
+  // Phase 2: serialize waiting, configure, and send by resolved threadId (release old lock before retrying).
+  const explicitOptionsKey = T3_OPTIONS.join(",");
+  for (let attempt = 0; attempt < 2; attempt += 1) {
+    const outcome = await withT3Lock(`thread:${targetThreadId}`, signal, async () => {
+      if (freshRun) {
+        const waited = await waitForT3Run(freshRun.threadId, freshRun.runId, {
+          signal,
+          deadlineMs
+        });
+        if (!waited.aborted && waited.text) {
+          onDelta?.(waited.text);
+        }
+        return { done: waited };
       }
-      return waited;
-    }
 
-    const latestCached = isManagedSession ? (loadT3State().sessions[sessionKey] || null) : null;
-    const needsConfigure = Boolean(
-      provider && model && (
-        !latestCached ||
-        latestCached.threadId !== targetThreadId ||
-        latestCached.provider !== provider ||
-        latestCached.model !== model
-      )
-    );
+      const latestCached = isManagedSession ? (loadT3State().sessions[sessionKey] || null) : null;
+      const needsConfigure = Boolean(
+        provider && model && (
+          !latestCached ||
+          latestCached.threadId !== targetThreadId ||
+          latestCached.provider !== provider ||
+          latestCached.model !== model ||
+          (latestCached.optionsKey ?? "") !== explicitOptionsKey
+        )
+      );
 
-    const restartMissingManagedThread = async () => {
-      const created = await withT3Lock(`session:${sessionKey}`, signal, async () => {
+      if (needsConfigure) {
+        const cfgArgs = [...buildT3ModelFlags(provider, model, T3_OPTIONS), "--json", targetThreadId];
+        const cfgRes = await execT3("configure", cfgArgs, {
+          signal,
+          timeoutMs: remainingTimeout(deadlineMs, 15000)
+        });
+        if (cfgRes.aborted) {
+          return { done: { text: "", threadId: targetThreadId, runId: null, aborted: true } };
+        }
+        if (cfgRes.timedOut) {
+          throw makeTimeoutError("t3 thread configure timed out");
+        }
+        if (cfgRes.code !== 0) {
+          if (attempt === 0 && isManagedSession && isMissingThreadError(cfgRes)) {
+            return { retryMissing: targetThreadId };
+          }
+          logT3Diagnostic("configure", cfgRes);
+          throw new Error(`t3 thread configure failed (exit ${cfgRes.code ?? "unknown"})`);
+        }
+      }
+
+      const lastSystemHash = isManagedSession && latestCached?.threadId === targetThreadId
+        ? latestCached.lastSystemHash || null
+        : null;
+      const { prompt, systemHash } = buildT3Prompt(messages, { isNewThread: false, lastSystemHash });
+      const sendRes = await execT3("send", ["--wait", "--json", targetThreadId, "-"], {
+        stdinText: prompt,
+        signal,
+        timeoutMs: remainingTimeout(deadlineMs, T3_TIMEOUT_MS)
+      });
+      const sendInfo = extractT3RunInfo(sendRes.json);
+      if (
+        attempt === 0 &&
+        !sendRes.aborted &&
+        !sendRes.timedOut &&
+        sendRes.code !== 0 &&
+        !isWaitingForInputResult(sendRes, sendInfo) &&
+        isManagedSession &&
+        isMissingThreadError(sendRes)
+      ) {
+        return { retryMissing: targetThreadId };
+      }
+
+      const out = await finalizeWaitResult(sendRes, targetThreadId);
+      if (!out.aborted && isManagedSession && out.threadId) {
         updateT3State((state) => {
-          if (state.sessions[sessionKey]?.threadId === targetThreadId) {
+          const prev = state.sessions[sessionKey];
+          // Never clobber a newer thread created concurrently via X-T3-New-Thread.
+          if (prev?.threadId && prev.threadId !== out.threadId) {
+            return false;
+          }
+          state.sessions[sessionKey] = {
+            threadId: out.threadId,
+            project: T3_PROJECT,
+            provider: provider || prev?.provider || cached?.provider || null,
+            model: model || prev?.model || cached?.model || null,
+            optionsKey: provider && model ? explicitOptionsKey : (prev?.optionsKey ?? ""),
+            lastSystemHash: systemHash ?? prev?.lastSystemHash ?? null,
+            updatedAt: new Date().toISOString()
+          };
+        });
+      }
+      return { done: out };
+    });
+
+    if (outcome.done) return outcome.done;
+
+    if (outcome.retryMissing) {
+      const recovered = await withT3Lock(`session:${sessionKey}`, signal, async () => {
+        const current = loadT3State();
+        const entry = current.sessions[sessionKey] || null;
+        if (entry?.project === T3_PROJECT && entry?.threadId && entry.threadId !== outcome.retryMissing) {
+          return { threadId: entry.threadId, cached: entry, freshRun: null };
+        }
+        updateT3State((state) => {
+          if (state.sessions[sessionKey]?.threadId === outcome.retryMissing) {
             delete state.sessions[sessionKey];
             return true;
           }
           return false;
         });
-        return await startAndPersist();
-      });
-      if (!created.started) return created.out;
-      const waited = await waitForT3Run(created.threadId, created.runId, {
-        signal,
-        deadlineMs: Date.now() + T3_TIMEOUT_MS
-      });
-      if (!waited.aborted && waited.text) onDelta?.(waited.text);
-      return waited;
-    };
-
-    if (needsConfigure) {
-      const cfgArgs = [...buildT3ModelFlags(provider, model), "--json", targetThreadId];
-      const cfgRes = await execT3("configure", cfgArgs, { signal, timeoutMs: 15000 });
-      if (cfgRes.aborted) {
-        return { text: "", threadId: targetThreadId, runId: null, aborted: true };
-      }
-      if (cfgRes.timedOut) {
-        throw makeTimeoutError("t3 thread configure timed out");
-      }
-      if (cfgRes.code !== 0) {
-        if (isManagedSession && isMissingThreadError(cfgRes)) {
-          return await restartMissingManagedThread();
-        }
-        logT3Diagnostic("configure", cfgRes);
-        throw new Error(`t3 thread configure failed (exit ${cfgRes.code ?? "unknown"})`);
-      }
-    }
-
-    const prompt = buildT3Prompt(messages, { isNewThread: false });
-    const sendRes = await execT3("send", ["--wait", "--json", targetThreadId, "-"], {
-      stdinText: prompt,
-      signal,
-      timeoutMs: T3_TIMEOUT_MS
-    });
-    if (!sendRes.aborted && !sendRes.timedOut && sendRes.code !== 0 && sendRes.code !== 2 && isManagedSession && isMissingThreadError(sendRes)) {
-      return await restartMissingManagedThread();
-    }
-
-    const out = await finalizeWaitResult(sendRes, targetThreadId);
-    if (!out.aborted && isManagedSession && out.threadId) {
-      updateT3State((state) => {
-        const prev = state.sessions[sessionKey];
-        state.sessions[sessionKey] = {
-          threadId: out.threadId,
-          project: T3_PROJECT,
-          provider: provider || prev?.provider || cached?.provider || null,
-          model: model || prev?.model || cached?.model || null,
-          updatedAt: new Date().toISOString()
+        const created = await startAndPersist();
+        if (!created.started) return { abortedOut: created.out };
+        return {
+          threadId: created.threadId,
+          cached: { threadId: created.threadId, project: T3_PROJECT, provider: provider || null, model: model || null },
+          freshRun: { threadId: created.threadId, runId: created.runId }
         };
       });
+      if (recovered.abortedOut) return recovered.abortedOut;
+      targetThreadId = recovered.threadId;
+      cached = recovered.cached;
+      freshRun = recovered.freshRun;
     }
-    return out;
-  });
+  }
+
+  throw new Error("t3 thread retry exhausted");
+}
+
+function canWrite(res) {
+  return !res.writableEnded && !res.destroyed;
 }
 
 function getHeaderString(req, name) {
@@ -1360,6 +1549,11 @@ const server = http.createServer(async (req, res) => {
       res.end(JSON.stringify({ error: { message: "Only t3/* models are enabled on this bridge" } }));
       return;
     }
+    if (parsed.invalid) {
+      res.writeHead(400, { "Content-Type": "application/json" });
+      res.end(JSON.stringify({ error: { message: parsed.invalid } }));
+      return;
+    }
 
     let t3Options = null;
     if (backend === "t3") {
@@ -1371,11 +1565,6 @@ const server = http.createServer(async (req, res) => {
       if (!Array.isArray(body.messages) || body.messages.length === 0) {
         res.writeHead(400, { "Content-Type": "application/json" });
         res.end(JSON.stringify({ error: { message: "messages must be a non-empty array" } }));
-        return;
-      }
-      if (parsed.invalid) {
-        res.writeHead(400, { "Content-Type": "application/json" });
-        res.end(JSON.stringify({ error: { message: parsed.invalid } }));
         return;
       }
       let explicitThreadId = "";
@@ -1400,16 +1589,42 @@ const server = http.createServer(async (req, res) => {
     const prompt = backend === "t3" ? "" : buildCliPrompt(body.messages);
     const completionId = "chatcmpl-" + crypto.randomBytes(10).toString("hex");
     const ac = new AbortController();
+    let heartbeat = null;
+    const stopHeartbeat = () => {
+      if (heartbeat) {
+        clearInterval(heartbeat);
+        heartbeat = null;
+      }
+    };
 
     res.on("close", () => {
+      stopHeartbeat();
       if (!res.writableEnded) ac.abort();
     });
+
+    const deadlineMs = Date.now() + T3_TIMEOUT_MS;
+    if (backend === "t3") {
+      try {
+        const pf = await preflightT3(t3Options, ac.signal, deadlineMs);
+        if (pf.aborted || !canWrite(res)) return;
+      } catch (err) {
+        if (err?.name === "AbortError" || !canWrite(res)) return;
+        const safeMsg = redactDiagnostic(err.message) || "t3 preflight failed";
+        console.error(`[navi-bridge] preflight error ${parsed.displayModel}:`, safeMsg);
+        const statusCode = err.statusCode || (err.code === "ETIMEDOUT" ? 504 : 502);
+        res.writeHead(statusCode, { "Content-Type": "application/json" });
+        res.end(JSON.stringify({ error: { message: safeMsg } }));
+        return;
+      }
+    }
 
     const runBackend = ({ onDelta, onThinking }) => {
       if (backend === "t3") {
         return runT3({
           ...t3Options,
           messages: body.messages,
+          deadlineMs,
+          skipPreflight: true,
           signal: ac.signal,
           onDelta
         });
@@ -1437,45 +1652,49 @@ const server = http.createServer(async (req, res) => {
       });
       res.write(makeSseChunk(completionId, rawModel, { role: "assistant" }));
 
-      const heartbeat = setInterval(() => {
-        if (!res.writableEnded) res.write(": keepalive\n\n");
+      heartbeat = setInterval(() => {
+        if (canWrite(res)) {
+          res.write(": keepalive\n\n");
+        } else {
+          stopHeartbeat();
+        }
       }, 5000);
 
       try {
         const out = await runBackend({
           onThinking: (chunk) => {
-            if (!res.writableEnded) {
+            if (canWrite(res)) {
               res.write(makeSseChunk(completionId, rawModel, { reasoning_content: chunk }));
             }
           },
           onDelta: (chunk) => {
-            if (!res.writableEnded) {
+            if (canWrite(res)) {
               res.write(makeSseChunk(completionId, rawModel, { content: chunk }));
             }
           }
         });
-        clearInterval(heartbeat);
-        if (!res.writableEnded) {
+        if (canWrite(res) && !out.aborted) {
           res.write(makeSseChunk(completionId, rawModel, {}, "stop"));
           res.write("data: [DONE]\n\n");
           res.end();
         }
         console.log(`[navi-bridge] done ${routeLabel} ${Date.now() - t0}ms chars=${out.text.length}${out.aborted ? " aborted=true" : ""}`);
       } catch (err) {
-        clearInterval(heartbeat);
-        console.error(`[navi-bridge] error ${routeLabel}:`, redactDiagnostic(err.message));
-        if (!res.writableEnded) {
-          res.write(makeSseChunk(completionId, rawModel, { content: `\n[本地桥接错误: ${err.message}]` }, "stop"));
-          res.write("data: [DONE]\n\n");
-          res.end();
-        }
+        if (err?.name === "AbortError" || !canWrite(res)) return;
+        const safeMsg = redactDiagnostic(err.message) || "Local bridge error";
+        console.error(`[navi-bridge] error ${routeLabel}:`, safeMsg);
+        res.write(`data: ${JSON.stringify({ error: { message: safeMsg } })}\n\n`);
+        res.write("data: [DONE]\n\n");
+        res.end();
+      } finally {
+        stopHeartbeat();
       }
       return;
     }
 
     try {
       const out = await runBackend({});
-      if (out.aborted || res.writableEnded) return;
+      if (out.aborted || !canWrite(res)) return;
       const headers = { "Content-Type": "application/json" };
       if (backend === "t3" && out.threadId) {
         headers["X-T3-Thread-Id"] = out.threadId;
@@ -1494,11 +1713,12 @@ const server = http.createServer(async (req, res) => {
       }));
       console.log(`[navi-bridge] done ${routeLabel} ${Date.now() - t0}ms chars=${out.text.length}`);
     } catch (err) {
-      if (res.writableEnded) return;
-      console.error(`[navi-bridge] error ${routeLabel}:`, redactDiagnostic(err.message));
+      if (err?.name === "AbortError" || !canWrite(res)) return;
+      const safeMsg = redactDiagnostic(err.message) || "Local bridge error";
+      console.error(`[navi-bridge] error ${routeLabel}:`, safeMsg);
       const statusCode = err.statusCode || (err.code === "ETIMEDOUT" ? 504 : 502);
       res.writeHead(statusCode, { "Content-Type": "application/json" });
-      res.end(JSON.stringify({ error: { message: err.message } }));
+      res.end(JSON.stringify({ error: { message: safeMsg } }));
     }
     return;
   }
@@ -1517,6 +1737,8 @@ function getLanIps() {
   }
   return ips;
 }
+
+server.requestTimeout = MAX_TIMER_MS + 30000;
 
 server.listen(PORT, HOST, () => {
   console.log(`P5 Navi Local Bridge listening on http://${HOST}:${PORT}`);

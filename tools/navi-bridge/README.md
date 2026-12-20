@@ -26,7 +26,8 @@ node tools/navi-bridge/server.mjs
 - **常用环境变量**：
   - `NAVI_BRIDGE_ONLY_T3`：`1` 时启用纯 T3 模式（仅暴露 `t3/*` 模型，默认模型切为 `t3/default`，拒绝 `agy/*` 与 `codex/*` 请求）
   - `NAVI_BRIDGE_DEFAULT_MODEL`：可选，默认模型（纯 T3 模式下默认 `t3/default`，否则保持 `agy/gemini-4-hydrogen-medium`）
-  - `NAVI_BRIDGE_T3_DEFAULT_PROVIDER` / `NAVI_BRIDGE_T3_DEFAULT_MODEL`：可选，当 T3 项目未设置默认模型时为 `t3/default` 提供回退 `provider` 与 `model`（`install-launchd.sh` 默认设为 `antigravity` / `gemini-4-hydrogen`，可传空字符串关闭）
+  - `NAVI_BRIDGE_T3_DEFAULT_PROVIDER` / `NAVI_BRIDGE_T3_DEFAULT_MODEL` / `NAVI_BRIDGE_T3_DEFAULT_OPTIONS`：可选，当 T3 项目未设置默认模型时为 `t3/default` 新建线程提供回退（`install-launchd.sh` 默认 `antigravity` / `gemini-helium` / `thought_level=medium`，可传空字符串关闭）
+  - `NAVI_BRIDGE_T3_SLIM_PROMPT`：`1`（默认）时自动精简 P5 Phone 系统提示词，只透传 `[此刻状态]` 时间与天气（固定人设与 `p5-navi` 速查放在 `~/p5-navi-workspace/AGENTS.md`）
   - `NAVI_BRIDGE_T3_ENABLED`：`auto`（默认）/ `1` / `0`
   - `NAVI_BRIDGE_T3_PROJECT`：目标 T3 项目目录（默认 `~/p5-navi-workspace`）
   - `NAVI_BRIDGE_T3_THREAD_ID`：可选，固定转发到指定线程 ID（设置后拒绝不匹配的 `X-T3-Thread-Id`）
