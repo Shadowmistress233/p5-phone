@@ -1,0 +1,21 @@
+{
+  "version": 1,
+  "items": [
+    { "id": "futaba", "name": "双叶", "file": "assets/avatars/futaba.png", "color": "#82C341" },
+    { "id": "makoto", "name": "新岛真", "file": "assets/avatars/makoto.png", "color": "#4B5CA6" },
+    { "id": "kasumi", "name": "芳泽霞", "file": "assets/avatars/kasumi.png", "color": "#EC1E5B" },
+    { "id": "ann", "name": "高卷杏", "file": "assets/avatars/ann.png", "color": "#E682B5" },
+    { "id": "sumire", "name": "芳泽堇", "file": "assets/avatars/sumire.png", "color": "#EA1A57" },
+    { "id": "kawakami", "name": "川上贞代", "file": "assets/avatars/kawakami.png", "color": "#F0B9A8" },
+    { "id": "haru", "name": "奥村春", "file": "assets/avatars/haru.png", "color": "#9B7AB2" },
+    { "id": "phantom", "name": "怪盗团", "file": "assets/avatars/phantom.png", "color": "#E60012" },
+    { "id": "morgana", "name": "摩尔加纳", "file": "assets/avatars/morgana.png", "color": "#38B6E8" },
+    { "id": "ryuji", "name": "坂本龙司", "file": "assets/avatars/ryuji.png", "color": "#F2CC0C" },
+    { "id": "yusuke", "name": "喜多川祐介", "file": "assets/avatars/yusuke.png", "color": "#2F82D8" },
+    { "id": "akechi", "name": "明智吾郎", "file": "assets/avatars/akechi.png", "color": "#C98B4F" },
+    { "id": "sojiro", "name": "佐仓惣治郎", "file": "assets/avatars/sojiro.png", "color": "#96663E" },
+    { "id": "takemi", "name": "武见妙", "file": "assets/avatars/takemi.png", "color": "#2D9A8D" },
+    { "id": "hifumi", "name": "东乡一二三", "file": "assets/avatars/hifumi.png", "color": "#3E4D8F" },
+    { "id": "maruki", "name": "丸喜拓人", "file": "assets/avatars/maruki.png", "color": "#D6A646" }
+  ]
+}

@@ -41,7 +41,7 @@ for (const file of jsFiles) {
 }
 
 // 2. JSON validity & landmark sticker asset integrity
-const jsonFiles = ["manifest.webmanifest", "data/schedule.json", "data/locations.json", "data/quests.json", "data/landmarks-catalog.json"];
+const jsonFiles = ["manifest.webmanifest", "data/schedule.json", "data/locations.json", "data/quests.json", "data/landmarks-catalog.json", "data/avatars-catalog.json"];
 for (const file of jsonFiles) {
   try {
     JSON.parse(fs.readFileSync(path.join(ROOT, file), "utf8"));
@@ -59,6 +59,16 @@ if (missingPngs.length === 0) {
   pass(`Landmark stickers intact: ${(catalog.items || []).length} PNGs`);
 } else {
   fail(`Missing landmark PNGs: ${missingPngs.join(", ")}`);
+}
+
+const avatarCatalog = JSON.parse(fs.readFileSync(path.join(ROOT, "data/avatars-catalog.json"), "utf8"));
+const missingAvatars = (avatarCatalog.items || [])
+  .map((it) => it.file)
+  .filter((file) => !file || !fs.existsSync(path.join(ROOT, file)));
+if (missingAvatars.length === 0 && (avatarCatalog.items || []).length > 0) {
+  pass(`SNS avatars intact: ${(avatarCatalog.items || []).length} PNGs`);
+} else {
+  fail(`Missing SNS avatar PNGs: ${missingAvatars.join(", ")}`);
 }
 
 // 3. DOM ID cross-check
