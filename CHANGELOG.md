@@ -2,6 +2,15 @@
 
 本项目采用 [Semantic Versioning](https://semver.org/) 语义化版本管理与小步 Conventional Commits 提交规范。
 
+## [1.5.0] - 2026-12-20
+
+Navi MCP 服务端升级为本机 SQLite 持久化同步中心，全面接入 ChatGPT Dots 直接读写与 iOS 原生壳双向同步，并完成苹果日历（含 Google 课表）与苹果提醒事项桥接。
+
+### Added
+- **SQLite 持久化 MCP 服务端（`experiments/navi-mcp/`）**：使用 Node.js 24 内置 `node:sqlite`（WAL 模式）统一持久化应用状态、私有周课表、7 天苹果日历事件、苹果提醒事项镜像与待执行指令队列、SNS 收件箱、OAuth 令牌与设备配对凭据；服务重启与代码发版后无需重新授权配对。
+- **23 个 ChatGPT Dots 可直接读写的 MCP 工具**：支持全局上下文读取（`get_navi_context`）、多日课表与全天日程查询（`get_schedule`）、每日时段任务直接增改与勾选结算 XP（`add_slot_task` / `complete_slot_task` / `update_slot_task`）、课程与个人目标及子进度条推进（`list_quests` / `step_quest_subtask` / `add_quest_subtask` / `upsert_quest` / `delete_quest`）、DDL 考试倒计时直接读写与攻克（`list_palaces` / `upsert_palace` / `clear_palace`）、五维复盘、长期记忆维护、地图地点选项添加、以及苹果提醒事项读写桥接（`list_reminders` / `create_reminder` / `complete_reminder`）。
+- **iOS 原生壳云同步接入与设置页「云同步 · MCP」**：新增 `NaviSyncService.swift`（原生 `URLSession` 零 CORS、禁重定向、设备令牌存 iOS Keychain）与 `appForeground` 切回前台自动同步，在「状态 → 设置」新增「云同步 · MCP」二级页，支持配对、解除配对（同步吊销服务端令牌）、首次同步合并防覆盖与并发冲突去重。
+
 ## [1.4.1] - 2026-12-18
 
 基于用户逐项审图反馈与 `claude-sonnet-5-5-medium` 只读 UI 评审报告，配合 GPT `image_gen` 精修视觉质感并严格收束全站为黑/白/绯红三色。
