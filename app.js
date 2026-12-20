@@ -270,6 +270,10 @@ let snsRemoteThreadsSeqByContact = {};
 let snsOpenRemoteSeq = 0;
 let snsSyncingThreadId = null;
 let snsBrowserSeq = 0;
+let isSnsDispatching = false;
+let snsPollTimer = null;
+let snsRunClockTimer = null;
+let snsPollInFlight = false;
 let snsContactsLoadedFromBridge = false;
 let snsContactModalMode = null; // null | "add" | "edit"
 let snsEditingContactId = null;
@@ -2828,6 +2832,21 @@ function formatInlineMarkdown(raw) {
     codeTokens.push(`<code>${code}</code>`);
     return `\u0000CODE${idx}\u0000`;
   });
+  // Clean Markdown links: local file:// or /abs/path render as compact inline code labels; http(s) as clickable links.
+  s = s.replace(/\[([^\]\n]+)\]\(([^)\s]+)\)/g, (full, label, href) => {
+    const cleanHref = href.replace(/&amp;/g, "&");
+    if (/^https?:\/\//i.test(cleanHref)) {
+      const idx = codeTokens.length;
+      codeTokens.push(`<a class="md-link" href="${href}" target="_blank" rel="noopener noreferrer">${label}</a>`);
+      return `\u0000CODE${idx}\u0000`;
+    }
+    if (/^(file:\/\/|\/)/i.test(cleanHref)) {
+      const idx = codeTokens.length;
+      codeTokens.push(`<code>${label}</code>`);
+      return `\u0000CODE${idx}\u0000`;
+    }
+    return full;
+  });
   s = s.replace(/\*\*([^*\n]+)\*\*/g, "<strong>$1</strong>");
   s = s.replace(/__([^_\n]+)__/g, "<strong>$1</strong>");
   s = s.replace(/(^|[^*])\*([^*\n]+)\*(?!\*)/g, "$1<em>$2</em>");
@@ -3004,29 +3023,352 @@ function convertRemoteMessagesToBubbles(remoteMessages, isNavi) {
       out.push({
         id: `rm-u-${m.runId || i}-${i}`,
         role: "user",
+        runId: m.runId || null,
         content: isNavi ? stripBridgePromptPrefix(raw) : raw,
         time: ""
       });
     } else if (m.role === "assistant") {
-      const parsed = isNavi ? parseStructuredAssistantText(raw) : { reply: raw, proposals: [] };
+      const parsed = isNavi ? parseStructuredAssistantText(raw) : { reply: raw, proposals: [], memoryOps: [] };
       if (m.runId && m.runId === lastAiRunId && out.length > 0 && out[out.length - 1].role === "assistant") {
         out[out.length - 1].content += `\n\n${parsed.reply}`;
         if (parsed.proposals?.length) {
           out[out.length - 1].proposals = [...(out[out.length - 1].proposals || []), ...parsed.proposals];
+        }
+        if (parsed.memoryOps?.length) {
+          out[out.length - 1].memoryOps = [...(out[out.length - 1].memoryOps || []), ...parsed.memoryOps];
         }
       } else {
         lastAiRunId = m.runId || null;
         out.push({
           id: `rm-a-${m.runId || i}-${i}`,
           role: "assistant",
+          runId: m.runId || null,
           content: parsed.reply,
           proposals: parsed.proposals || [],
+          memoryOps: parsed.memoryOps || [],
           time: ""
         });
       }
     }
   }
   return out;
+}
+
+function formatElapsedMMSS(startedAt) {
+  const sec = Math.max(0, Math.floor((Date.now() - (Number(startedAt) || Date.now())) / 1000));
+  const m = Math.floor(sec / 60);
+  const s = sec % 60;
+  return `${m}:${String(s).padStart(2, "0")}`;
+}
+
+function snsMessagesDigest(list) {
+  return (list || [])
+    .map((m) => `${m.role}:${m.runId || ""}:${(m.content || "").length}:${(m.content || "").slice(-24)}`)
+    .join("|");
+}
+
+function mergeRemoteBubblesWithLocal(existingThread, remoteBubbles, keepOptimisticUser) {
+  const prevList = Array.isArray(existingThread?.messages) ? existingThread.messages : [];
+  const acceptedProposalIds = new Set();
+  const prevByRun = new Map();
+  for (const pm of prevList) {
+    if (pm?.runId && pm.role === "assistant") prevByRun.set(pm.runId, pm);
+    for (const p of (pm?.proposals || [])) {
+      if (p?.accepted && p.id) acceptedProposalIds.add(p.id);
+    }
+  }
+
+  const merged = (remoteBubbles || []).map((b) => {
+    const copy = { ...b };
+    if (Array.isArray(copy.proposals) && copy.proposals.length > 0) {
+      copy.proposals = copy.proposals.map((p) => (
+        acceptedProposalIds.has(p.id) ? { ...p, accepted: true } : p
+      ));
+    }
+    const prev = copy.runId ? prevByRun.get(copy.runId) : null;
+    if (prev) {
+      if (prev.memoryEvents?.length && !copy.memoryEvents?.length) copy.memoryEvents = prev.memoryEvents;
+      if (prev.visual && !copy.visual) copy.visual = prev.visual;
+      if (prev.time && !copy.time) copy.time = prev.time;
+    }
+    return copy;
+  });
+
+  const pending = existingThread?.pendingRun;
+  if (keepOptimisticUser && pending?.pendingUserText) {
+    const targetText = pending.pendingUserText.trim();
+    const recentTail = merged.slice(-4);
+    const alreadyPresent = recentTail.some(
+      (m) => m.role === "user" && String(m.content || "").trim() === targetText
+    );
+    if (!alreadyPresent) {
+      merged.push({
+        id: pending.pendingUserMsgId || `u-opt-${pending.startedAt || Date.now()}`,
+        role: "user",
+        content: targetText,
+        time: pending.userTime || ""
+      });
+    }
+  }
+  return merged;
+}
+
+function stopT3RunPolling() {
+  if (snsPollTimer) {
+    clearTimeout(snsPollTimer);
+    snsPollTimer = null;
+  }
+  if (snsRunClockTimer) {
+    clearInterval(snsRunClockTimer);
+    snsRunClockTimer = null;
+  }
+}
+
+function updateAsyncRunClockDom() {
+  const el = document.querySelector('[data-async-run-label="1"]');
+  if (!el) return;
+  const activeThread = getActiveSnsThread();
+  const pr = activeThread?.pendingRun;
+  if (!pr || pr.status !== "running") return;
+  el.textContent = `执行中 · ${formatElapsedMMSS(pr.startedAt)}`;
+}
+
+function ensureT3RunPolling(delayMs = 2400) {
+  if (currentView !== "sns" || document.visibilityState !== "visible" || !canUseT3Bridge()) {
+    stopT3RunPolling();
+    return;
+  }
+  const activeThread = getActiveSnsThread();
+  const needsPoll = Boolean(
+    activeThread?.t3ThreadId &&
+    (activeThread.pendingRun || activeThread.remoteStatus === "running")
+  );
+  if (!needsPoll) {
+    stopT3RunPolling();
+    return;
+  }
+  if (!snsRunClockTimer) {
+    snsRunClockTimer = setInterval(updateAsyncRunClockDom, 1000);
+  }
+  if (!snsPollTimer && !snsPollInFlight) {
+    snsPollTimer = setTimeout(() => {
+      snsPollTimer = null;
+      pollActiveT3Run();
+    }, delayMs);
+  }
+}
+
+async function pollActiveT3Run({ immediate = false } = {}) {
+  if (snsPollInFlight) return;
+  if (!canUseT3Bridge()) {
+    stopT3RunPolling();
+    return;
+  }
+  const targetThread = getActiveSnsThread();
+  const targetContact = getActiveContact();
+  if (!targetThread?.t3ThreadId || !(targetThread.pendingRun || targetThread.remoteStatus === "running")) {
+    stopT3RunPolling();
+    return;
+  }
+  if (immediate && snsPollTimer) {
+    clearTimeout(snsPollTimer);
+    snsPollTimer = null;
+  }
+
+  snsPollInFlight = true;
+  let res;
+  try {
+    res = await aiClient.getT3Thread(targetContact.id, targetThread.t3ThreadId, 40);
+  } finally {
+    snsPollInFlight = false;
+  }
+
+  if (!res?.ok) {
+    // Transient network drop (e.g. phone waking from lock): never fail the long run; retry quietly.
+    ensureT3RunPolling(3500);
+    return;
+  }
+
+  const stillExists = snsThreadStore.threads.some((t) => t.id === targetThread.id);
+  if (!stillExists) {
+    ensureT3RunPolling();
+    return;
+  }
+
+  const rt = res.data?.thread || null;
+  const status = String(rt?.status || "").toLowerCase();
+  const isWaiting = Boolean(rt?.waitingForInput || Number(rt?.pendingRequestCount || 0) > 0);
+  const pending = targetThread.pendingRun || null;
+  const runId = pending?.runId || rt?.activeRunId || null;
+  const rawBubbles = convertRemoteMessagesToBubbles(res.data?.messages || [], Boolean(targetContact.isNavi));
+
+  if (pending && runId && (rt?.activeRunId === runId || rt?.latestRunId === runId || rawBubbles.some((b) => b.runId === runId))) {
+    pending.sawRun = true;
+  }
+  const isRunningNow = status === "running" || status === "starting" || status === "queued" || status === "pending" || Boolean(rt?.activeRunId);
+  const elapsedMs = pending ? Date.now() - (Number(pending.startedAt) || 0) : 999999;
+  const isTerminal = !isRunningNow && !isWaiting && (
+    !pending ||
+    pending.sawRun ||
+    elapsedMs > 6000 ||
+    status === "failed" ||
+    status === "error"
+  );
+
+  const nextMessages = mergeRemoteBubblesWithLocal(targetThread, rawBubbles, !isTerminal);
+  const prevDigest = snsMessagesDigest(targetThread.messages || []);
+  const nextDigest = snsMessagesDigest(nextMessages);
+  const msgChanged = prevDigest !== nextDigest;
+  if (nextMessages.length > 0 || !(targetThread.messages?.length)) {
+    targetThread.messages = nextMessages;
+  }
+  if (rt?.title) targetThread.title = rt.title;
+
+  const isViewing = snsThreadStore.activeThreadId === targetThread.id && currentView === "sns";
+
+  if (isWaiting) {
+    const prevStatus = targetThread.pendingRun?.status;
+    targetThread.pendingRun = {
+      ...(targetThread.pendingRun || {}),
+      runId,
+      startedAt: targetThread.pendingRun?.startedAt || Date.now(),
+      status: "waiting",
+      waitingForInput: true,
+      sawRun: true
+    };
+    targetThread.remoteStatus = "waiting";
+    saveSnsThreads(snsThreadStore);
+    if (isViewing && (msgChanged || prevStatus !== "waiting")) {
+      haptic("light");
+      renderSns(true);
+    }
+    ensureT3RunPolling(4000);
+    return;
+  }
+
+  if (!isTerminal) {
+    const prevStatus = targetThread.pendingRun?.status;
+    targetThread.pendingRun = {
+      ...(targetThread.pendingRun || {}),
+      runId,
+      startedAt: targetThread.pendingRun?.startedAt || Date.now(),
+      status: "running",
+      waitingForInput: false
+    };
+    targetThread.remoteStatus = "running";
+    if (msgChanged || prevStatus !== "running") {
+      saveSnsThreads(snsThreadStore);
+      if (isViewing) renderSns(msgChanged);
+    }
+    ensureT3RunPolling(2400);
+    return;
+  }
+
+  // Terminal: run finished! Apply Navi memoryOps / reviewVisual once per runId.
+  const completedRunId = runId || rt?.latestRunId || null;
+  if (targetContact.isNavi && completedRunId) {
+    if (!Array.isArray(targetThread.appliedRunIds)) targetThread.appliedRunIds = [];
+    if (!targetThread.appliedRunIds.includes(completedRunId)) {
+      let targetAi = null;
+      for (let i = targetThread.messages.length - 1; i >= 0; i -= 1) {
+        const m = targetThread.messages[i];
+        if (m.role === "assistant" && (!m.runId || m.runId === completedRunId)) {
+          targetAi = m;
+          break;
+        }
+      }
+      if (targetAi) {
+        if (Array.isArray(targetAi.memoryOps) && targetAi.memoryOps.length > 0) {
+          const { nextMemories, applied } = applyMemoryOps(getNaviMemories(), targetAi.memoryOps, getBeijingNow().dateKey);
+          if (applied.length > 0) {
+            appState.naviMemories = nextMemories;
+            targetAi.memoryEvents = applied;
+            saveState();
+          }
+        }
+        delete targetAi.memoryOps;
+        if (pending?.reviewVisual && !targetAi.visual) {
+          targetAi.visual = buildReviewVisualPayload();
+        }
+        if (!targetAi.time) targetAi.time = formatBeijingHHMM(getBeijingNow());
+      }
+      targetThread.appliedRunIds.push(completedRunId);
+      if (targetThread.appliedRunIds.length > 20) {
+        targetThread.appliedRunIds = targetThread.appliedRunIds.slice(-20);
+      }
+    }
+  } else {
+    for (const m of targetThread.messages) {
+      if (m.memoryOps) delete m.memoryOps;
+    }
+  }
+
+  const hasRunReply = completedRunId
+    ? targetThread.messages.some((m) => m.role === "assistant" && m.runId === completedRunId)
+    : false;
+  if ((status === "failed" || status === "error") && res.data?.error && !hasRunReply) {
+    targetThread.messages.push({
+      id: `e-${Date.now().toString(36)}`,
+      role: "assistant",
+      content: String(res.data.error),
+      proposals: [],
+      isError: true,
+      time: formatBeijingHHMM(getBeijingNow())
+    });
+  }
+
+  targetThread.pendingRun = null;
+  targetThread.remoteStatus = status || "idle";
+  targetThread.digest = deriveThreadDigest(targetThread);
+  persistSnsThread(targetThread);
+  stopT3RunPolling();
+  haptic("medium");
+  if (isViewing) renderSns(true);
+  refreshRemoteThreadsForContact(targetContact.id);
+}
+
+function buildAsyncRunElement(activeThread) {
+  const pr = activeThread.pendingRun || {};
+  const contact = getActiveContact();
+  const turn = document.createElement("article");
+  turn.className = "sns-turn sns-turn-ai";
+  turn.dataset.asyncRun = "1";
+
+  const showAvatar = activeThread.messages?.[activeThread.messages.length - 1]?.role !== "assistant";
+  const row = document.createElement("div");
+  row.className = `sns-row-ai${showAvatar ? " has-tail" : ""}`;
+
+  const avatarSlot = document.createElement("div");
+  avatarSlot.className = "sns-avatar-slot";
+  if (showAvatar) {
+    avatarSlot.innerHTML = `<img class="sns-avatar-img" src="${escapeHtml(getContactAvatarSrc(contact))}" alt="${escapeHtml(contact.name)}" decoding="async" />`;
+  }
+
+  const bubble = document.createElement("div");
+  bubble.className = "sns-bubble-ai is-thinking";
+  const isWaiting = pr.status === "waiting" || pr.waitingForInput;
+  const labelText = pr.status === "dispatching"
+    ? "派发中…"
+    : (isWaiting ? "等待你的回复 · 直接发消息继续" : `执行中 · ${formatElapsedMMSS(pr.startedAt)}`);
+
+  bubble.innerHTML = `
+    <div class="sns-async-run-row">
+      <span class="sns-thinking-toggle">
+        <span class="sns-thinking-bars" aria-hidden="true"><i></i><i></i><i></i></span>
+        <span class="sns-async-run-label${isWaiting ? " is-waiting" : ""}" data-async-run-label="1">${escapeHtml(labelText)}</span>
+      </span>
+      <button type="button" class="sns-async-refresh-btn" aria-label="立即刷新">刷新</button>
+    </div>
+  `;
+  bubble.querySelector(".sns-async-refresh-btn").addEventListener("click", () => {
+    haptic("light");
+    pollActiveT3Run({ immediate: true });
+  });
+
+  row.appendChild(avatarSlot);
+  row.appendChild(bubble);
+  turn.appendChild(row);
+  return turn;
 }
 
 function isT3ModelId(model) {
@@ -3126,15 +3468,41 @@ async function openRemoteT3Thread(contact, remoteThread) {
     renderSns(false);
     return;
   }
+  const rt = res.data?.thread || null;
+  const rtStatus = String(rt?.status || "").toLowerCase();
+  const isWaiting = Boolean(rt?.waitingForInput || Number(rt?.pendingRequestCount || 0) > 0);
+  const isRunning = rtStatus === "running" || rtStatus === "starting" || rtStatus === "queued" || rtStatus === "pending" || Boolean(rt?.activeRunId);
   const bubbles = convertRemoteMessagesToBubbles(res.data?.messages || [], Boolean(contact.isNavi));
-  if (bubbles.length > 0 || !(existing.messages?.length)) {
-    existing.messages = bubbles;
+  const merged = mergeRemoteBubblesWithLocal(existing, bubbles, isRunning || isWaiting);
+  if (merged.length > 0 || !(existing.messages?.length)) {
+    existing.messages = merged.map((m) => {
+      if (m.memoryOps) {
+        const { memoryOps, ...clean } = m;
+        return clean;
+      }
+      return m;
+    });
   }
-  if (res.data?.thread?.title) {
-    existing.title = res.data.thread.title;
+  if (rt?.title) {
+    existing.title = rt.title;
+  }
+  if (isRunning || isWaiting) {
+    existing.pendingRun = {
+      ...(existing.pendingRun || {}),
+      runId: rt?.activeRunId || rt?.latestRunId || existing.pendingRun?.runId || null,
+      startedAt: existing.pendingRun?.startedAt || Date.now(),
+      status: isWaiting ? "waiting" : "running",
+      waitingForInput: isWaiting,
+      sawRun: true
+    };
+    existing.remoteStatus = isWaiting ? "waiting" : "running";
+  } else {
+    existing.pendingRun = null;
+    existing.remoteStatus = rtStatus || "idle";
   }
   saveSnsThreads(snsThreadStore);
   renderSns(snsThreadStore.activeThreadId === existing.id);
+  if (isRunning || isWaiting) ensureT3RunPolling(2000);
 }
 
 function selectSnsContact(contactId, { openChatsTab = true } = {}) {
@@ -3484,7 +3852,7 @@ function renderSnsThreadsDrawer() {
               <img class="sns-thread-avatar" src="${escapeHtml(avatarSrc)}" alt="" decoding="async" />
             </span>
             <span class="sns-thread-title">${escapeHtml(rt.title || "T3 对话")}</span>
-            ${rt.status === "running" ? '<span class="sns-thread-status-dot" aria-label="运行中"></span>' : ""}
+            ${(rt.status === "running" || rt.status === "starting" || rt.activeRunId) ? '<span class="sns-thread-status-dot" aria-label="运行中"></span>' : ""}
           </button>
         </div>
       `;
@@ -4439,6 +4807,8 @@ function renderSns(scrollToBottom = false) {
     if (snsStreamState?.rawContent) {
       updateLiveStreamDom();
     }
+  } else if (activeThread.pendingRun) {
+    list.appendChild(buildAsyncRunElement(activeThread));
   }
 
   if (scrollToBottom) {
@@ -4446,6 +4816,7 @@ function renderSns(scrollToBottom = false) {
       list.scrollTop = list.scrollHeight;
     });
   }
+  ensureT3RunPolling();
 }
 
 function runSnsDemo(promptText, options = {}) {
@@ -4487,7 +4858,7 @@ function stopSnsStreaming() {
 
 async function sendSnsMessage(rawText, options = {}) {
   const text = String(rawText || "").trim();
-  if (!text || isSnsBusy) return;
+  if (!text || isSnsBusy || isSnsDispatching) return;
 
   const activeProfile = getActiveAIProfile();
   if (!activeProfile?.hasApiKey) {
@@ -4505,33 +4876,16 @@ async function sendSnsMessage(rawText, options = {}) {
   const bjNow = getBeijingNow();
   const timeStr = formatBeijingHHMM(bjNow);
   const activeThread = getActiveSnsThread();
+  const activeContact = getActiveContact();
+  const userMsgId = `u-${Date.now().toString(36)}`;
   activeThread.messages.push({
-    id: `u-${Date.now().toString(36)}`,
+    id: userMsgId,
     role: "user",
     content: text,
     time: timeStr
   });
   persistActiveSnsThread();
 
-  isSnsBusy = true;
-  snsStreamState = {
-    threadId: activeThread.id,
-    rawContent: "",
-    thinkingText: "",
-    startedAt: Date.now(),
-    cancelFn: null,
-    timerId: null
-  };
-  haptic("light");
-  renderSns(true);
-
-  snsStreamState.timerId = setInterval(() => {
-    if (isSnsBusy && snsStreamState && !stripHiddenTagsForStream(snsStreamState.rawContent)) {
-      updateLiveStreamDom();
-    }
-  }, 150);
-
-  const activeContact = getActiveContact();
   const snapshot = buildSnsContextSnapshot();
   const systemPrompt = activeContact.isNavi ? buildNaviSystemPrompt(snapshot) : "";
   const bounded = buildBoundedContextMessages(activeThread.messages);
@@ -4556,16 +4910,105 @@ async function sendSnsMessage(rawText, options = {}) {
   const hasExistingMessages = activeThread.messages.length > 1;
   const wantNewT3Thread = !activeThread.t3ThreadId && !hasExistingMessages;
 
+  // Option B: Async Fire-and-Return Dispatch for T3 bridge (0.2s enqueue, zero timeout, screen-lock resilient)
+  if (useT3) {
+    isSnsDispatching = true;
+    activeThread.pendingRun = {
+      runId: null,
+      startedAt: Date.now(),
+      status: "dispatching",
+      waitingForInput: false,
+      reviewVisual: Boolean(options.reviewVisual),
+      pendingUserText: text,
+      pendingUserMsgId: userMsgId,
+      userTime: timeStr,
+      sawRun: false
+    };
+    activeThread.remoteStatus = "running";
+    persistSnsThread(activeThread);
+    haptic("light");
+    renderSns(true);
+
+    let res;
+    try {
+      res = await aiClient.dispatchT3Message({
+        contactId: activeContact.id,
+        ...(activeThread.t3ThreadId ? { threadId: activeThread.t3ThreadId } : {}),
+        newThread: wantNewT3Thread,
+        ...(modelOverride ? { model: modelOverride } : (isT3ModelId(activeProfile?.model) ? { model: activeProfile.model } : {})),
+        ...(systemPrompt ? { systemPrompt } : {}),
+        messages: bounded.messages,
+        sessionId: activeThread.id
+      });
+    } finally {
+      isSnsDispatching = false;
+    }
+
+    const stillExists = snsThreadStore.threads.some((t) => t.id === activeThread.id);
+    if (!stillExists) {
+      renderSns(false);
+      return;
+    }
+    if (!res?.ok) {
+      activeThread.pendingRun = null;
+      activeThread.remoteStatus = "idle";
+      activeThread.messages.push({
+        id: `e-${Date.now().toString(36)}`,
+        role: "assistant",
+        content: res?.error || "派发失败，请检查 Mac 桥接服务。",
+        proposals: [],
+        isError: true,
+        time: formatBeijingHHMM(getBeijingNow())
+      });
+      persistSnsThread(activeThread);
+      haptic("warning");
+      renderSns(snsThreadStore.activeThreadId === activeThread.id);
+      return;
+    }
+
+    if (res.data?.threadId) {
+      activeThread.t3ThreadId = res.data.threadId;
+    }
+    activeThread.pendingRun = {
+      ...(activeThread.pendingRun || {}),
+      runId: res.data?.runId || null,
+      startedAt: activeThread.pendingRun?.startedAt || Date.now(),
+      status: "running",
+      waitingForInput: false,
+      sawRun: false
+    };
+    activeThread.remoteStatus = "running";
+    persistSnsThread(activeThread);
+    if (snsThreadStore.activeThreadId === activeThread.id) {
+      renderSns(true);
+      ensureT3RunPolling(1200);
+    }
+    refreshRemoteThreadsForContact(activeContact.id);
+    return;
+  }
+
+  isSnsBusy = true;
+  snsStreamState = {
+    threadId: activeThread.id,
+    rawContent: "",
+    thinkingText: "",
+    startedAt: Date.now(),
+    cancelFn: null,
+    timerId: null
+  };
+  haptic("light");
+  renderSns(true);
+
+  snsStreamState.timerId = setInterval(() => {
+    if (isSnsBusy && snsStreamState && !stripHiddenTagsForStream(snsStreamState.rawContent)) {
+      updateLiveStreamDom();
+    }
+  }, 150);
+
   const streamHandle = aiClient.chatStream({
     systemPrompt,
     messages: bounded.messages,
     sessionId: activeThread.id,
-    ...(useT3 ? {
-      contactId: activeContact.id,
-      threadId: activeThread.t3ThreadId || undefined,
-      newThread: wantNewT3Thread,
-      ...(modelOverride ? { model: modelOverride } : {})
-    } : {}),
     onDelta(contentDelta, thinkingDelta) {
       if (!snsStreamState) return;
       if (contentDelta) snsStreamState.rawContent += contentDelta;
@@ -4661,6 +5104,7 @@ function triggerNaviPhaseReview(focusTitle = "") {
    ========================================================================== */
 function switchView(viewName) {
   currentView = viewName;
+  if (viewName !== "sns") stopT3RunPolling();
   const appEl = document.getElementById("app");
   appEl?.classList.toggle("is-sns", viewName === "sns");
   appEl?.classList.toggle("is-map", viewName === "map");
@@ -5416,6 +5860,22 @@ function bindEvents() {
     if (document.visibilityState === "visible") {
       checkBeijingClockTick();
       if (isCloudSyncEnabled()) syncWithCloud();
+      if (currentView === "sns" && canUseT3Bridge()) {
+        const th = getActiveSnsThread();
+        if (th?.t3ThreadId && (th.pendingRun || th.remoteStatus === "running")) {
+          pollActiveT3Run({ immediate: true });
+        }
+      }
+    } else {
+      stopT3RunPolling();
+    }
+  });
+  window.addEventListener("focus", () => {
+    if (currentView === "sns" && document.visibilityState === "visible" && canUseT3Bridge()) {
+      const th = getActiveSnsThread();
+      if (th?.t3ThreadId && (th.pendingRun || th.remoteStatus === "running")) {
+        pollActiveT3Run({ immediate: true });
+      }
     }
   });
   setInterval(() => {

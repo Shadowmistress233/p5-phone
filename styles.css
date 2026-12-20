@@ -3481,6 +3481,45 @@ a {
   color: #5C5C6C;
 }
 
+.sns-async-run-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.sns-async-run-label {
+  font-size: 13px;
+  font-weight: 700;
+  color: rgba(255, 255, 255, 0.92);
+  letter-spacing: 0.02em;
+}
+
+.sns-async-run-label.is-waiting {
+  color: #FF6B74;
+}
+
+.sns-async-refresh-btn {
+  font-size: 11px;
+  font-weight: 700;
+  color: rgba(255, 255, 255, 0.85);
+  padding: 3px 8px;
+  background: rgba(255, 255, 255, 0.12);
+  flex-shrink: 0;
+}
+
+.sns-async-refresh-btn:active {
+  background: var(--red);
+  color: #FFFFFF;
+}
+
+.sns-bubble-md .md-link {
+  color: var(--red);
+  text-decoration: underline;
+  text-underline-offset: 2px;
+  word-break: break-all;
+}
+
 .sns-bubble-ai.is-thinking .sns-thinking-label {
   color: var(--fg);
 }
