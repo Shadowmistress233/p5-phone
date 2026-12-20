@@ -34,6 +34,9 @@ const T3_PROJECT = (process.env.NAVI_BRIDGE_T3_PROJECT || path.join(os.homedir()
 const T3_BASE_DIR = (process.env.NAVI_BRIDGE_T3_BASE_DIR || "").trim();
 const T3_FIXED_THREAD_ID = (process.env.NAVI_BRIDGE_T3_THREAD_ID || "").trim();
 const T3_STATE_FILE = process.env.NAVI_BRIDGE_T3_STATE_FILE || path.join(CONFIG_DIR, "t3-threads.json");
+const T3_CONTACTS_FILE = process.env.NAVI_BRIDGE_T3_CONTACTS_FILE || path.join(CONFIG_DIR, "contacts.json");
+const T3_BROWSE_ROOTS = resolveBrowseRoots(process.env.NAVI_BRIDGE_T3_BROWSE_ROOTS);
+const BRIDGE_ENV_NAME = (process.env.NAVI_BRIDGE_ENV_NAME || os.hostname().replace(/\.local$/i, "") || "Mac").trim();
 const MAX_CLI_OUTPUT_BYTES = 4 * 1024 * 1024;
 const MAX_TIMER_MS = 600000;
 const T3_TIMEOUT_MS = clampTimeoutMs(process.env.NAVI_BRIDGE_T3_TIMEOUT_MS, 110000);
@@ -85,6 +88,27 @@ function parseT3Options(raw) {
     const val = trimmed.slice(eq + 1).trim();
     if (!key || !val || !/^[A-Za-z0-9._-]+$/.test(key) || !/^[A-Za-z0-9._:@/-]+$/.test(val)) continue;
     out.push(`${key}=${val}`);
+  }
+  return out;
+}
+
+function resolveBrowseRoots(raw) {
+  const candidates = raw && String(raw).trim()
+    ? String(raw).split(",").map((s) => s.trim()).filter(Boolean)
+    : [path.join(os.homedir(), "workspace"), os.homedir()];
+  const out = [];
+  for (const c of candidates) {
+    const expanded = c.startsWith("~/")
+      ? path.join(os.homedir(), c.slice(2))
+      : (c === "~" ? os.homedir() : c);
+    try {
+      const real = fs.realpathSync(expanded);
+      if (fs.statSync(real).isDirectory() && !out.includes(real)) {
+        out.push(real);
+      }
+    } catch {
+      // Skip non-existent browse roots.
+    }
   }
   return out;
 }
@@ -193,9 +217,9 @@ function checkAuth(req) {
 
 function setCors(res) {
   res.setHeader("Access-Control-Allow-Origin", "*");
-  res.setHeader("Access-Control-Allow-Headers", "Authorization, Content-Type, X-T3-Thread-Id, X-Navi-Session, X-T3-New-Thread");
+  res.setHeader("Access-Control-Allow-Headers", "Authorization, Content-Type, X-T3-Thread-Id, X-Navi-Session, X-T3-New-Thread, X-T3-Contact-Id");
   res.setHeader("Access-Control-Expose-Headers", "X-T3-Thread-Id");
-  res.setHeader("Access-Control-Allow-Methods", "GET, POST, OPTIONS");
+  res.setHeader("Access-Control-Allow-Methods", "GET, POST, PATCH, DELETE, OPTIONS");
 }
 
 function readJsonBody(req, maxBytes = 512 * 1024) {
@@ -290,7 +314,7 @@ function extractP5LiveHeader(systemText) {
   return picked.length > 0 ? picked.join(" | ") : null;
 }
 
-function buildT3Prompt(messages, { isNewThread, lastSystemHash = null } = {}) {
+function buildT3Prompt(messages, { isNewThread, lastSystemHash = null, isNaviContact = true } = {}) {
   const list = Array.isArray(messages) ? messages : [];
   const systemParts = [];
   const dialogue = [];
@@ -310,7 +334,26 @@ function buildT3Prompt(messages, { isNewThread, lastSystemHash = null } = {}) {
   const systemHash = systemText
     ? crypto.createHash("sha256").update(systemText).digest("hex").slice(0, 16)
     : null;
-  const p5LiveHeader = T3_SLIM_PROMPT ? extractP5LiveHeader(systemText) : null;
+  const p5LiveHeader = (isNaviContact && T3_SLIM_PROMPT) ? extractP5LiveHeader(systemText) : null;
+
+  if (!isNaviContact && !systemText) {
+    if (!isNewThread || dialogue.length <= 1) {
+      let latest = null;
+      for (let i = dialogue.length - 1; i >= 0; i -= 1) {
+        if (dialogue[i].role === "user") {
+          latest = dialogue[i];
+          break;
+        }
+      }
+      if (!latest && dialogue.length > 0) latest = dialogue[dialogue.length - 1];
+      return { prompt: latest ? latest.text : "", systemHash: null };
+    }
+    const rendered = dialogue.map((d) => `${d.role === "assistant" ? "[Assistant]" : "[User]"}: ${d.text}`);
+    return {
+      prompt: `<CONVERSATION>\n${rendered.join("\n\n")}\n</CONVERSATION>\n\nReply to the latest [User] message:`,
+      systemHash: null
+    };
+  }
 
   if (!isNewThread) {
     let latest = null;
@@ -447,14 +490,18 @@ function parseBackendModel(rawModel) {
   return { backend: "agy", model: cleaned };
 }
 
-function makeSseChunk(id, model, delta, finishReason = null) {
-  return `data: ${JSON.stringify({
+function makeSseChunk(id, model, delta, finishReason = null, extra = null) {
+  const payload = {
     id,
     object: "chat.completion.chunk",
     created: Math.floor(Date.now() / 1000),
     model,
     choices: [{ index: 0, delta, finish_reason: finishReason }]
-  })}\n\n`;
+  };
+  if (extra && typeof extra === "object") {
+    Object.assign(payload, extra);
+  }
+  return `data: ${JSON.stringify(payload)}\n\n`;
 }
 
 function runAgy({ model, prompt, onDelta, onThinking, signal }) {
@@ -704,13 +751,13 @@ function logT3Diagnostic(context, res, extra = {}) {
   console.error("[navi-bridge] t3 diagnostic", JSON.stringify(payload));
 }
 
-function execT3(subcommand, subArgs, { stdinText = null, signal, timeoutMs = T3_TIMEOUT_MS } = {}) {
+function execT3Group(group, subcommand, subArgs, { stdinText = null, signal, timeoutMs = T3_TIMEOUT_MS } = {}) {
   if (signal?.aborted) {
     return Promise.resolve({ code: null, stdout: "", stderr: "", json: null, aborted: true, timedOut: false });
   }
   return new Promise((resolve, reject) => {
     const safeTimeout = clampTimeoutMs(timeoutMs, T3_TIMEOUT_MS);
-    const args = ["thread", subcommand, ...(T3_BASE_DIR ? ["--base-dir", T3_BASE_DIR] : []), ...subArgs];
+    const args = [group, subcommand, ...(T3_BASE_DIR ? ["--base-dir", T3_BASE_DIR] : []), ...subArgs];
     const useDetached = process.platform !== "win32";
     const child = spawn(T3_BIN, args, {
       cwd: ISOLATED_CWD,
@@ -833,6 +880,263 @@ function execT3(subcommand, subArgs, { stdinText = null, signal, timeoutMs = T3_
       finish(code);
     });
   });
+}
+
+function execT3(subcommand, subArgs, opts) {
+  return execT3Group("thread", subcommand, subArgs, opts);
+}
+
+function execT3Project(subcommand, subArgs, opts) {
+  return execT3Group("project", subcommand, subArgs, opts);
+}
+
+function atomicWriteJson(filePath, obj) {
+  const dir = path.dirname(filePath);
+  fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
+  const tmpPath = `${filePath}.${process.pid}.${Date.now()}.${crypto.randomBytes(4).toString("hex")}.tmp`;
+  fs.writeFileSync(tmpPath, JSON.stringify(obj, null, 2) + "\n", { mode: 0o600 });
+  fs.renameSync(tmpPath, filePath);
+}
+
+function buildBuiltinFutaba(override = null) {
+  return {
+    id: "futaba",
+    name: String(override?.name || "双叶").trim().slice(0, 24) || "双叶",
+    subtitle: String(override?.subtitle || "生活与学习").trim().slice(0, 40) || "生活与学习",
+    avatar: isValidAvatarId(override?.avatar) ? override.avatar : "futaba",
+    environmentId: "local",
+    projectPath: T3_PROJECT,
+    model: normalizeContactModel(override?.model) || "t3/default",
+    builtIn: true,
+    isNavi: true,
+    updatedAt: override?.updatedAt || null
+  };
+}
+
+function isValidAvatarId(value) {
+  return typeof value === "string" && /^[a-z0-9_-]{1,32}$/.test(value);
+}
+
+function normalizeContactModel(rawModel) {
+  const cleaned = String(rawModel || "").trim();
+  if (!cleaned) return "";
+  const parsed = parseBackendModel(cleaned);
+  if (parsed.backend !== "t3" || parsed.invalid) return "";
+  return parsed.displayModel;
+}
+
+function loadRawContactsDoc() {
+  try {
+    if (!fs.existsSync(T3_CONTACTS_FILE)) return { version: 1, futaba: null, contacts: [] };
+    const parsed = JSON.parse(fs.readFileSync(T3_CONTACTS_FILE, "utf8"));
+    if (parsed && typeof parsed === "object") {
+      return {
+        version: 1,
+        futaba: parsed.futaba && typeof parsed.futaba === "object" ? parsed.futaba : null,
+        contacts: Array.isArray(parsed.contacts) ? parsed.contacts : []
+      };
+    }
+  } catch {
+    // Fall back to defaults when missing or corrupt.
+  }
+  return { version: 1, futaba: null, contacts: [] };
+}
+
+function loadContacts() {
+  const doc = loadRawContactsDoc();
+  const list = [buildBuiltinFutaba(doc.futaba)];
+  for (const c of doc.contacts) {
+    if (!c || typeof c !== "object" || !c.id || c.id === "futaba" || !c.projectPath) continue;
+    list.push({
+      id: String(c.id),
+      name: String(c.name || path.basename(c.projectPath)).trim().slice(0, 24) || "好友",
+      subtitle: String(c.subtitle || path.basename(c.projectPath)).trim().slice(0, 40),
+      avatar: isValidAvatarId(c.avatar) ? c.avatar : "makoto",
+      environmentId: "local",
+      projectPath: String(c.projectPath),
+      model: normalizeContactModel(c.model) || "t3/default",
+      builtIn: false,
+      isNavi: false,
+      updatedAt: c.updatedAt || null
+    });
+  }
+  return list;
+}
+
+function updateContactsDoc(mutator) {
+  const doc = loadRawContactsDoc();
+  const changed = mutator(doc);
+  if (changed !== false) {
+    atomicWriteJson(T3_CONTACTS_FILE, doc);
+  }
+  return loadContacts();
+}
+
+function getContactById(contactId) {
+  const list = loadContacts();
+  if (!contactId) return list[0];
+  return list.find((c) => c.id === contactId) || null;
+}
+
+function isWithinBrowseRoots(realTarget) {
+  return T3_BROWSE_ROOTS.some((root) => realTarget === root || realTarget.startsWith(root + path.sep));
+}
+
+function resolveSafeBrowsePath(rawPath, { mustExist = true } = {}) {
+  const input = String(rawPath || "").trim();
+  if (!input) {
+    if (T3_BROWSE_ROOTS.length === 0) {
+      throw makeHttpError("No browse roots are configured on this bridge", 500);
+    }
+    return T3_BROWSE_ROOTS[0];
+  }
+  if (input.includes("\0")) {
+    throw makeHttpError("Invalid path", 400);
+  }
+  const expanded = input.startsWith("~/")
+    ? path.join(os.homedir(), input.slice(2))
+    : (input === "~" ? os.homedir() : input);
+  if (!path.isAbsolute(expanded)) {
+    throw makeHttpError("Path must be absolute", 400);
+  }
+  let real;
+  if (mustExist) {
+    try {
+      real = fs.realpathSync(expanded);
+    } catch {
+      throw makeHttpError("Directory does not exist", 404);
+    }
+    if (!fs.statSync(real).isDirectory()) {
+      throw makeHttpError("Path is not a directory", 400);
+    }
+  } else {
+    const parent = path.dirname(expanded);
+    let realParent;
+    try {
+      realParent = fs.realpathSync(parent);
+    } catch {
+      throw makeHttpError("Parent directory does not exist", 404);
+    }
+    if (!isWithinBrowseRoots(realParent)) {
+      throw makeHttpError("Path is outside allowed browse roots", 403);
+    }
+    real = path.join(realParent, path.basename(expanded));
+  }
+  if (!isWithinBrowseRoots(real)) {
+    throw makeHttpError("Path is outside allowed browse roots", 403);
+  }
+  return real;
+}
+
+function listDirectorySafe(rawPath) {
+  if (T3_BROWSE_ROOTS.length === 0) {
+    throw makeHttpError("No browse roots are configured on this bridge", 500);
+  }
+  const currentPath = resolveSafeBrowsePath(rawPath, { mustExist: true });
+  const dirents = fs.readdirSync(currentPath, { withFileTypes: true });
+  const entries = [];
+  for (const d of dirents) {
+    if (!d.name || d.name.startsWith(".") || d.name === "node_modules") continue;
+    const full = path.join(currentPath, d.name);
+    let isDir = d.isDirectory();
+    if (!isDir && d.isSymbolicLink()) {
+      try {
+        const real = fs.realpathSync(full);
+        isDir = isWithinBrowseRoots(real) && fs.statSync(real).isDirectory();
+      } catch {
+        isDir = false;
+      }
+    }
+    if (!isDir) continue;
+    let isGitRepo = false;
+    try {
+      isGitRepo = fs.existsSync(path.join(full, ".git"));
+    } catch {}
+    entries.push({ name: d.name, path: full, isGitRepo });
+  }
+  entries.sort((a, b) => a.name.localeCompare(b.name, "zh-Hans-CN"));
+  const parent = path.dirname(currentPath);
+  const parentPath = parent !== currentPath && isWithinBrowseRoots(parent) ? parent : null;
+  return { roots: T3_BROWSE_ROOTS, currentPath, parentPath, entries };
+}
+
+function mkdirSafe(parentPathRaw, folderNameRaw) {
+  const realParent = resolveSafeBrowsePath(parentPathRaw, { mustExist: true });
+  const name = String(folderNameRaw || "").trim();
+  if (
+    !name ||
+    name === "." ||
+    name === ".." ||
+    name.includes("/") ||
+    name.includes("\\") ||
+    name.startsWith(".") ||
+    !/^[A-Za-z0-9._\u4e00-\u9fff -]{1,64}$/.test(name)
+  ) {
+    throw makeHttpError("Invalid folder name", 400);
+  }
+  const target = path.join(realParent, name);
+  if (fs.existsSync(target)) {
+    const realTarget = fs.realpathSync(target);
+    if (!isWithinBrowseRoots(realTarget) || !fs.statSync(realTarget).isDirectory()) {
+      throw makeHttpError("A non-directory entry with that name already exists", 409);
+    }
+    return realTarget;
+  }
+  fs.mkdirSync(target, { recursive: false });
+  return fs.realpathSync(target);
+}
+
+async function ensureT3ProjectRegistered(projectPath, title, { signal } = {}) {
+  const checkRes = await execT3("list", ["--project", projectPath, "--json"], { signal, timeoutMs: 12000 });
+  if (checkRes.aborted) return { aborted: true };
+  if (checkRes.timedOut) throw makeTimeoutError("t3 project lookup timed out");
+  if (checkRes.code === 0) return { aborted: false, existed: true };
+
+  const safeTitle = String(title || path.basename(projectPath) || "Project")
+    .replace(/[\r\n\t\x00-\x1F\x7F]+/g, " ")
+    .trim()
+    .replace(/^-+/, "")
+    .trim()
+    .slice(0, 48) || "Project";
+  const addArgs = ["--title", safeTitle, projectPath];
+  const addRes = await execT3Project("add", addArgs, { signal, timeoutMs: 15000 });
+  if (addRes.aborted) return { aborted: true };
+  if (addRes.timedOut) throw makeTimeoutError("t3 project add timed out");
+  if (addRes.code !== 0) {
+    const errText = extractT3ErrorText(addRes);
+    if (/already.*(registered|exists)|duplicate/i.test(errText)) {
+      return { aborted: false, existed: true };
+    }
+    logT3Diagnostic("project-add", addRes);
+    throw new Error(`t3 project add failed (exit ${addRes.code ?? "unknown"})`);
+  }
+  return { aborted: false, existed: false };
+}
+
+function normalizeThreadSummary(t) {
+  return {
+    threadId: String(t?.threadId || ""),
+    projectId: typeof t?.projectId === "string" ? t.projectId : null,
+    title: String(t?.title || "新对话"),
+    status: String(t?.status || "idle"),
+    providerInstanceId: typeof t?.providerInstanceId === "string" ? t.providerInstanceId : null,
+    model: typeof t?.model === "string" ? t.model : null,
+    waitingForInput: Boolean(t?.waitingForInput),
+    itemCount: Number(t?.itemCount || 0),
+    createdAt: t?.createdAt || null,
+    updatedAt: t?.updatedAt || null
+  };
+}
+
+function deriveNewThreadTitle(messages, fallbackTitle) {
+  const list = Array.isArray(messages) ? messages : [];
+  for (let i = list.length - 1; i >= 0; i -= 1) {
+    if (list[i]?.role === "user") {
+      const clean = flattenContent(list[i]?.content).replace(/\s+/g, " ").trim();
+      if (clean) return clean.length > 28 ? `${clean.slice(0, 28)}…` : clean;
+    }
+  }
+  return String(fallbackTitle || "P5 Navi").trim().slice(0, 32) || "P5 Navi";
 }
 
 function loadT3State() {
@@ -1116,8 +1420,8 @@ async function waitForT3Run(threadId, runId, { signal, deadlineMs }) {
   }
 }
 
-async function verifyThreadInProject(threadId, { signal, timeoutMs = 15000 } = {}) {
-  const listRes = await execT3("list", ["--project", T3_PROJECT, "--json"], { signal, timeoutMs });
+async function verifyThreadInProject(threadId, projectPath = T3_PROJECT, { signal, timeoutMs = 15000 } = {}) {
+  const listRes = await execT3("list", ["--project", projectPath, "--json"], { signal, timeoutMs });
   if (listRes.aborted) return { aborted: true, ok: false };
   if (listRes.timedOut) {
     throw makeTimeoutError("t3 thread list timed out");
@@ -1162,11 +1466,13 @@ function buildT3ModelFlags(provider, model, options = T3_OPTIONS) {
 }
 
 async function preflightT3(t3Options, signal, deadlineMs) {
-  if (T3_FIXED_THREAD_ID && t3Options.explicitThreadId && t3Options.explicitThreadId !== T3_FIXED_THREAD_ID) {
+  const projectPath = t3Options.projectPath || T3_PROJECT;
+  const isNaviContact = t3Options.isNaviContact !== false;
+  if (isNaviContact && T3_FIXED_THREAD_ID && t3Options.explicitThreadId && t3Options.explicitThreadId !== T3_FIXED_THREAD_ID) {
     throw makeHttpError("Requested thread id does not match configured fixed thread", 403);
   }
   if (t3Options.explicitThreadId) {
-    const check = await verifyThreadInProject(t3Options.explicitThreadId, {
+    const check = await verifyThreadInProject(t3Options.explicitThreadId, projectPath, {
       signal,
       timeoutMs: remainingTimeout(deadlineMs, 15000)
     });
@@ -1188,27 +1494,35 @@ async function runT3({
   sessionKey,
   explicitThreadId,
   forceNewThread,
+  projectPath = T3_PROJECT,
+  isNaviContact = true,
+  contactName = "P5 Navi",
   deadlineMs = Date.now() + T3_TIMEOUT_MS,
   skipPreflight = false,
   onDelta,
+  onThreadId,
   signal
 }) {
   if (!skipPreflight) {
-    const pf = await preflightT3({ explicitThreadId }, signal, deadlineMs);
+    const pf = await preflightT3({ explicitThreadId, projectPath, isNaviContact }, signal, deadlineMs);
     if (pf.aborted) return { text: "", threadId: explicitThreadId || null, runId: null, aborted: true };
   }
 
-  const isManagedSession = !explicitThreadId && !T3_FIXED_THREAD_ID;
+  const fixedId = isNaviContact ? T3_FIXED_THREAD_ID : "";
+  const isManagedSession = !explicitThreadId && !fixedId;
+  const stateSessionKey = isNaviContact ? sessionKey : `${projectPath}::${sessionKey}`;
 
   const startAndPersist = async () => {
-    const { prompt, systemHash } = buildT3Prompt(messages, { isNewThread: true });
-    const title = sessionKey === "default" ? "P5 Navi" : `P5 Navi (${sessionKey})`;
+    const { prompt, systemHash } = buildT3Prompt(messages, { isNewThread: true, isNaviContact });
+    const title = isNaviContact && sessionKey === "default"
+      ? "P5 Navi"
+      : deriveNewThreadTitle(messages, contactName);
     // Omit --wait so we capture and persist threadId immediately before waiting via `show`.
     const runStart = (useProvider, useModel, useOptions) => execT3("start", [
       "--title", title,
       ...buildT3ModelFlags(useProvider, useModel, useOptions),
       "--json",
-      T3_PROJECT,
+      projectPath,
       "-"
     ], { stdinText: prompt, signal, timeoutMs: remainingTimeout(deadlineMs, T3_TIMEOUT_MS) });
 
@@ -1249,9 +1563,9 @@ async function runT3({
     }
     if (isManagedSession) {
       updateT3State((state) => {
-        state.sessions[sessionKey] = {
+        state.sessions[stateSessionKey] = {
           threadId: info.threadId,
-          project: T3_PROJECT,
+          project: projectPath,
           provider: usedProvider,
           model: usedModel,
           optionsKey: usedOptions.join(","),
@@ -1260,6 +1574,7 @@ async function runT3({
         };
       });
     }
+    onThreadId?.(info.threadId);
     return { started: true, threadId: info.threadId, runId: info.runId };
   };
 
@@ -1330,13 +1645,16 @@ async function runT3({
 
   if (explicitThreadId) {
     targetThreadId = explicitThreadId;
-  } else if (T3_FIXED_THREAD_ID) {
-    targetThreadId = T3_FIXED_THREAD_ID;
+    onThreadId?.(targetThreadId);
+  } else if (fixedId) {
+    targetThreadId = fixedId;
+    onThreadId?.(targetThreadId);
   } else {
-    const resolved = await withT3Lock(`session:${sessionKey}`, signal, async () => {
+    const resolved = await withT3Lock(`session:${stateSessionKey}`, signal, async () => {
       const current = loadT3State();
-      const entry = current.sessions[sessionKey] || null;
-      if (!forceNewThread && entry?.project === T3_PROJECT && entry?.threadId) {
+      const entry = current.sessions[stateSessionKey] || null;
+      if (!forceNewThread && entry?.project === projectPath && entry?.threadId) {
+        onThreadId?.(entry.threadId);
         return { threadId: entry.threadId, cached: entry, freshRun: null };
       }
       const created = await startAndPersist();
@@ -1345,7 +1663,7 @@ async function runT3({
         threadId: created.threadId,
         cached: {
           threadId: created.threadId,
-          project: T3_PROJECT,
+          project: projectPath,
           provider: provider || null,
           model: model || null
         },
@@ -1373,7 +1691,7 @@ async function runT3({
         return { done: waited };
       }
 
-      const latestCached = isManagedSession ? (loadT3State().sessions[sessionKey] || null) : null;
+      const latestCached = isManagedSession ? (loadT3State().sessions[stateSessionKey] || null) : null;
       const needsConfigure = Boolean(
         provider && model && (
           !latestCached ||
@@ -1408,7 +1726,7 @@ async function runT3({
       const lastSystemHash = isManagedSession && latestCached?.threadId === targetThreadId
         ? latestCached.lastSystemHash || null
         : null;
-      const { prompt, systemHash } = buildT3Prompt(messages, { isNewThread: false, lastSystemHash });
+      const { prompt, systemHash } = buildT3Prompt(messages, { isNewThread: false, lastSystemHash, isNaviContact });
       const sendRes = await execT3("send", ["--wait", "--json", targetThreadId, "-"], {
         stdinText: prompt,
         signal,
@@ -1430,14 +1748,14 @@ async function runT3({
       const out = await finalizeWaitResult(sendRes, targetThreadId);
       if (!out.aborted && isManagedSession && out.threadId) {
         updateT3State((state) => {
-          const prev = state.sessions[sessionKey];
+          const prev = state.sessions[stateSessionKey];
           // Never clobber a newer thread created concurrently via X-T3-New-Thread.
           if (prev?.threadId && prev.threadId !== out.threadId) {
             return false;
           }
-          state.sessions[sessionKey] = {
+          state.sessions[stateSessionKey] = {
             threadId: out.threadId,
-            project: T3_PROJECT,
+            project: projectPath,
             provider: provider || prev?.provider || cached?.provider || null,
             model: model || prev?.model || cached?.model || null,
             optionsKey: provider && model ? explicitOptionsKey : (prev?.optionsKey ?? ""),
@@ -1452,15 +1770,16 @@ async function runT3({
     if (outcome.done) return outcome.done;
 
     if (outcome.retryMissing) {
-      const recovered = await withT3Lock(`session:${sessionKey}`, signal, async () => {
+      const recovered = await withT3Lock(`session:${stateSessionKey}`, signal, async () => {
         const current = loadT3State();
-        const entry = current.sessions[sessionKey] || null;
-        if (entry?.project === T3_PROJECT && entry?.threadId && entry.threadId !== outcome.retryMissing) {
+        const entry = current.sessions[stateSessionKey] || null;
+        if (entry?.project === projectPath && entry?.threadId && entry.threadId !== outcome.retryMissing) {
+          onThreadId?.(entry.threadId);
           return { threadId: entry.threadId, cached: entry, freshRun: null };
         }
         updateT3State((state) => {
-          if (state.sessions[sessionKey]?.threadId === outcome.retryMissing) {
-            delete state.sessions[sessionKey];
+          if (state.sessions[stateSessionKey]?.threadId === outcome.retryMissing) {
+            delete state.sessions[stateSessionKey];
             return true;
           }
           return false;
@@ -1469,7 +1788,7 @@ async function runT3({
         if (!created.started) return { abortedOut: created.out };
         return {
           threadId: created.threadId,
-          cached: { threadId: created.threadId, project: T3_PROJECT, provider: provider || null, model: model || null },
+          cached: { threadId: created.threadId, project: projectPath, provider: provider || null, model: model || null },
           freshRun: { threadId: created.threadId, runId: created.runId }
         };
       });
@@ -1530,6 +1849,271 @@ const server = http.createServer(async (req, res) => {
     return;
   }
 
+  const sendJson = (statusCode, payload) => {
+    if (!canWrite(res)) return;
+    res.writeHead(statusCode, { "Content-Type": "application/json" });
+    res.end(JSON.stringify(payload));
+  };
+
+  const t3Route = url.pathname.replace(/^\/v1(?=\/t3(?:\/|$))/, "");
+  if (t3Route === "/t3" || t3Route.startsWith("/t3/")) {
+    if (!T3_ENABLED) {
+      sendJson(400, { error: { message: "t3 backend is disabled on this bridge" } });
+      return;
+    }
+    const ac = new AbortController();
+    res.on("close", () => {
+      if (!res.writableEnded) ac.abort();
+    });
+
+    try {
+      // 1. Contacts CRUD
+      if (req.method === "GET" && t3Route === "/t3/contacts") {
+        sendJson(200, {
+          environment: { id: "local", name: BRIDGE_ENV_NAME, platform: process.platform },
+          models: T3_MODELS.map((m) => m.id),
+          browseRoots: T3_BROWSE_ROOTS,
+          contacts: loadContacts()
+        });
+        return;
+      }
+
+      if (req.method === "POST" && t3Route === "/t3/contacts") {
+        const body = await readJsonBody(req);
+        const name = String(body?.name || "").trim().slice(0, 24);
+        if (!name) {
+          sendJson(400, { error: { message: "请填写好友昵称" } });
+          return;
+        }
+        const avatar = isValidAvatarId(body?.avatar) ? body.avatar : "makoto";
+        const model = normalizeContactModel(body?.model || "t3/default");
+        if (!model) {
+          sendJson(400, { error: { message: "Invalid t3 model" } });
+          return;
+        }
+        const rawProjectPath = String(body?.projectPath || "").trim();
+        if (!rawProjectPath) {
+          sendJson(400, { error: { message: "请选择或填写项目目录" } });
+          return;
+        }
+        const projectPath = resolveSafeBrowsePath(rawProjectPath, { mustExist: true });
+        const subtitle = String(body?.subtitle || path.basename(projectPath)).trim().slice(0, 40);
+        const reg = await ensureT3ProjectRegistered(projectPath, name, { signal: ac.signal });
+        if (reg.aborted) return;
+
+        const created = {
+          id: `ct-${crypto.randomBytes(6).toString("hex")}`,
+          name,
+          subtitle,
+          avatar,
+          environmentId: "local",
+          projectPath,
+          model,
+          updatedAt: new Date().toISOString()
+        };
+        const contacts = updateContactsDoc((doc) => {
+          doc.contacts.push(created);
+        });
+        sendJson(201, {
+          ok: true,
+          contact: contacts.find((c) => c.id === created.id) || created,
+          contacts
+        });
+        return;
+      }
+
+      const contactMatch = t3Route.match(/^\/t3\/contacts\/([^/]+)$/);
+      if (contactMatch) {
+        let cid;
+        try {
+          cid = validateSafeId(decodeURIComponent(contactMatch[1]), "contact id");
+        } catch (err) {
+          sendJson(400, { error: { message: err.message } });
+          return;
+        }
+        if (req.method === "DELETE") {
+          if (cid === "futaba") {
+            sendJson(400, { error: { message: "Built-in Futaba contact cannot be deleted" } });
+            return;
+          }
+          let found = false;
+          const contacts = updateContactsDoc((doc) => {
+            const next = doc.contacts.filter((c) => c?.id !== cid);
+            found = next.length !== doc.contacts.length;
+            if (!found) return false;
+            doc.contacts = next;
+          });
+          if (!found) {
+            sendJson(404, { error: { message: "Contact not found" } });
+            return;
+          }
+          sendJson(200, { ok: true, contacts });
+          return;
+        }
+        if (req.method === "PATCH") {
+          const body = await readJsonBody(req);
+          const patch = {};
+          if (body?.name !== undefined) {
+            const n = String(body.name || "").trim().slice(0, 24);
+            if (!n) {
+              sendJson(400, { error: { message: "请填写好友昵称" } });
+              return;
+            }
+            patch.name = n;
+          }
+          if (body?.subtitle !== undefined) {
+            patch.subtitle = String(body.subtitle || "").trim().slice(0, 40);
+          }
+          if (body?.avatar !== undefined) {
+            if (!isValidAvatarId(body.avatar)) {
+              sendJson(400, { error: { message: "Invalid avatar id" } });
+              return;
+            }
+            patch.avatar = body.avatar;
+          }
+          if (body?.model !== undefined) {
+            const m = normalizeContactModel(body.model);
+            if (!m) {
+              sendJson(400, { error: { message: "Invalid t3 model" } });
+              return;
+            }
+            patch.model = m;
+          }
+          if (cid !== "futaba" && body?.projectPath !== undefined) {
+            const rawProjectPath = String(body.projectPath || "").trim();
+            if (!rawProjectPath) {
+              sendJson(400, { error: { message: "请选择或填写项目目录" } });
+              return;
+            }
+            const p = resolveSafeBrowsePath(rawProjectPath, { mustExist: true });
+            const reg = await ensureT3ProjectRegistered(p, patch.name || path.basename(p), { signal: ac.signal });
+            if (reg.aborted) return;
+            patch.projectPath = p;
+          }
+          patch.updatedAt = new Date().toISOString();
+
+          let found = cid === "futaba";
+          const contacts = updateContactsDoc((doc) => {
+            if (cid === "futaba") {
+              doc.futaba = { ...(doc.futaba || {}), ...patch };
+              return true;
+            }
+            const idx = doc.contacts.findIndex((c) => c?.id === cid);
+            if (idx === -1) return false;
+            found = true;
+            doc.contacts[idx] = { ...doc.contacts[idx], ...patch };
+            return true;
+          });
+          if (!found) {
+            sendJson(404, { error: { message: "Contact not found" } });
+            return;
+          }
+          sendJson(200, {
+            ok: true,
+            contact: contacts.find((c) => c.id === cid),
+            contacts
+          });
+          return;
+        }
+      }
+
+      // 2. Safe Directory Browser
+      if (req.method === "GET" && t3Route === "/t3/fs") {
+        sendJson(200, listDirectorySafe(url.searchParams.get("path") || ""));
+        return;
+      }
+      if (req.method === "POST" && t3Route === "/t3/fs/mkdir") {
+        const body = await readJsonBody(req);
+        const createdPath = mkdirSafe(body?.parentPath, body?.name);
+        sendJson(201, { ok: true, path: createdPath });
+        return;
+      }
+
+      // 3. Real T3 Threads Sync
+      if (req.method === "GET" && t3Route === "/t3/threads") {
+        const rawCid = url.searchParams.get("contactId") || "";
+        const cid = rawCid ? validateSafeId(rawCid, "contact id") : "";
+        const contact = getContactById(cid);
+        if (!contact) {
+          sendJson(404, { error: { message: "Contact not found" } });
+          return;
+        }
+        const listRes = await execT3("list", ["--project", contact.projectPath, "--json"], {
+          signal: ac.signal,
+          timeoutMs: 15000
+        });
+        if (listRes.aborted) return;
+        if (listRes.timedOut) throw makeTimeoutError("t3 thread list timed out");
+        if (listRes.code !== 0 || !Array.isArray(listRes.json)) {
+          logT3Diagnostic("threads-list", listRes);
+          throw new Error("t3 thread list failed");
+        }
+        sendJson(200, {
+          contactId: contact.id,
+          projectPath: contact.projectPath,
+          threads: listRes.json.map(normalizeThreadSummary)
+        });
+        return;
+      }
+
+      const threadMatch = t3Route.match(/^\/t3\/threads\/([^/]+)$/);
+      if (req.method === "GET" && threadMatch) {
+        let threadId;
+        try {
+          threadId = validateSafeId(decodeURIComponent(threadMatch[1]), "t3 thread id");
+        } catch {
+          sendJson(400, { error: { message: "Invalid t3 thread id" } });
+          return;
+        }
+        const rawCid = url.searchParams.get("contactId") || "";
+        const cid = rawCid ? validateSafeId(rawCid, "contact id") : "";
+        const contact = getContactById(cid);
+        if (!contact) {
+          sendJson(404, { error: { message: "Contact not found" } });
+          return;
+        }
+        const limit = Math.min(100, Math.max(1, Number(url.searchParams.get("messages") || 50) || 50));
+        const check = await verifyThreadInProject(threadId, contact.projectPath, {
+          signal: ac.signal,
+          timeoutMs: 15000
+        });
+        if (check.aborted) return;
+        if (!check.ok) {
+          sendJson(403, { error: { message: "Requested thread id does not belong to this contact project" } });
+          return;
+        }
+        const showRes = await execT3("show", ["--messages", String(limit), "--json", threadId], {
+          signal: ac.signal,
+          timeoutMs: 15000
+        });
+        if (showRes.aborted) return;
+        if (showRes.timedOut) throw makeTimeoutError("t3 thread show timed out");
+        if (showRes.code !== 0 || !showRes.json || typeof showRes.json !== "object") {
+          logT3Diagnostic("threads-show", showRes);
+          throw new Error("t3 thread show failed");
+        }
+        const data = showRes.json;
+        sendJson(200, {
+          contactId: contact.id,
+          thread: data.thread ? normalizeThreadSummary(data.thread) : null,
+          messages: Array.isArray(data.messages) ? data.messages : [],
+          error: data.error ? redactDiagnostic(String(data.error)) : null
+        });
+        return;
+      }
+
+      sendJson(404, { error: { message: "Not found" } });
+      return;
+    } catch (err) {
+      if (err?.name === "AbortError" || !canWrite(res)) return;
+      const safeMsg = redactDiagnostic(err.message) || "t3 request failed";
+      const statusCode = err.statusCode || (err.code === "ETIMEDOUT" ? 504 : (err.message?.startsWith("Invalid ") ? 400 : 502));
+      console.error(`[navi-bridge] t3 api error ${t3Route}:`, safeMsg);
+      sendJson(statusCode, { error: { message: safeMsg } });
+      return;
+    }
+  }
+
   if (req.method === "POST" && (url.pathname === "/v1/chat/completions" || url.pathname === "/chat/completions")) {
     let body;
     try {
@@ -1568,11 +2152,19 @@ const server = http.createServer(async (req, res) => {
         return;
       }
       let explicitThreadId = "";
+      let contactId = "";
       try {
         explicitThreadId = validateSafeId(body.t3_thread_id || getHeaderString(req, "x-t3-thread-id"), "t3 thread id");
+        contactId = validateSafeId(body.t3_contact_id || getHeaderString(req, "x-t3-contact-id"), "t3 contact id");
       } catch (err) {
         res.writeHead(400, { "Content-Type": "application/json" });
         res.end(JSON.stringify({ error: { message: err.message } }));
+        return;
+      }
+      const contact = getContactById(contactId);
+      if (!contact) {
+        res.writeHead(404, { "Content-Type": "application/json" });
+        res.end(JSON.stringify({ error: { message: "Contact not found" } }));
         return;
       }
       const newThreadHeader = getHeaderString(req, "x-t3-new-thread").trim().toLowerCase();
@@ -1580,6 +2172,9 @@ const server = http.createServer(async (req, res) => {
         provider: parsed.provider,
         model: parsed.model,
         explicitThreadId,
+        projectPath: contact.projectPath,
+        isNaviContact: contact.isNavi,
+        contactName: contact.name,
         sessionKey: sanitizeSessionKey(getHeaderString(req, "x-navi-session") || body.user),
         forceNewThread: body.t3_new_thread === true || newThreadHeader === "1" || newThreadHeader === "true"
       };
@@ -1618,7 +2213,7 @@ const server = http.createServer(async (req, res) => {
       }
     }
 
-    const runBackend = ({ onDelta, onThinking }) => {
+    const runBackend = ({ onDelta, onThinking, onThreadId }) => {
       if (backend === "t3") {
         return runT3({
           ...t3Options,
@@ -1626,7 +2221,8 @@ const server = http.createServer(async (req, res) => {
           deadlineMs,
           skipPreflight: true,
           signal: ac.signal,
-          onDelta
+          onDelta,
+          onThreadId
         });
       }
       const runner = backend === "codex" ? runCodex : runAgy;
@@ -1661,7 +2257,14 @@ const server = http.createServer(async (req, res) => {
       }, 5000);
 
       try {
+        let emittedTid = null;
         const out = await runBackend({
+          onThreadId: (tid) => {
+            if (tid && tid !== emittedTid && canWrite(res)) {
+              emittedTid = tid;
+              res.write(makeSseChunk(completionId, rawModel, {}, null, { t3_thread_id: tid }));
+            }
+          },
           onThinking: (chunk) => {
             if (canWrite(res)) {
               res.write(makeSseChunk(completionId, rawModel, { reasoning_content: chunk }));
@@ -1674,7 +2277,8 @@ const server = http.createServer(async (req, res) => {
           }
         });
         if (canWrite(res) && !out.aborted) {
-          res.write(makeSseChunk(completionId, rawModel, {}, "stop"));
+          const stopExtra = backend === "t3" && out.threadId ? { t3_thread_id: out.threadId } : null;
+          res.write(makeSseChunk(completionId, rawModel, {}, "stop", stopExtra));
           res.write("data: [DONE]\n\n");
           res.end();
         }

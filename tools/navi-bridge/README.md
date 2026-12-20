@@ -35,10 +35,18 @@ node tools/navi-bridge/server.mjs
   - `NAVI_BRIDGE_T3_STATE_FILE`：可选，会话→线程映射持久化文件（默认 `~/.config/p5-navi-bridge/t3-threads.json`）
   - `NAVI_BRIDGE_T3_TIMEOUT_MS`：可选，单次 CLI 调用或新线程等待超时毫秒数（默认 `110000`，范围 `5000`~`600000`；排队等待时间不计入）
   - `NAVI_BRIDGE_T3_MODELS`：可选，逗号分隔的自定义模型列表
+  - `NAVI_BRIDGE_T3_CONTACTS_FILE`：可选，通讯录持久化文件（默认 `~/.config/p5-navi-bridge/contacts.json`）
+  - `NAVI_BRIDGE_T3_BROWSE_ROOTS`：可选，逗号分隔的目录浏览器白名单根目录（默认 `~/workspace,~`）
+  - `NAVI_BRIDGE_ENV_NAME`：可选，UI 展示的本机环境名（默认主机名）
   - `NAVI_BRIDGE_T3_OPTIONS`：可选，逗号分隔的 `id=value` 模型参数（仅在指定 `provider` 与 `model` 时透传）
   - `T3_BIN`：可选，自定义 `t3` 可执行文件路径
+- **通讯录与线程同步接口**（均需 Bearer 鉴权）：
+  - `GET / POST / PATCH / DELETE /v1/t3/contacts`：多项目好友管理（内置置顶 `futaba` 不可删除，新增自动执行 `t3 project add`）
+  - `GET /v1/t3/fs?path=...` & `POST /v1/t3/fs/mkdir`：白名单目录浏览与新建文件夹（校验 `realpath` 防逃逸）
+  - `GET /v1/t3/threads?contactId=...` & `GET /v1/t3/threads/:threadId?contactId=...&messages=50`：拉取并校验归属对应项目的真实 T3 线程与消息
 - **可选请求头**（或同名请求体字段）：
-  - `X-T3-Thread-Id`（`t3_thread_id`）：显式指定已有线程 ID（必须属于 `NAVI_BRIDGE_T3_PROJECT`，否则返回 `403`）
+  - `X-T3-Contact-Id`（`t3_contact_id`）：指定好友 ID（切换项目目录与是否启用 Navi 精简模式）
+  - `X-T3-Thread-Id`（`t3_thread_id`）：显式指定已有线程 ID（必须属于对应好友项目，否则返回 `403`）
   - `X-Navi-Session`（`user`）：会话键，用于持久化复用同一 T3 线程（默认 `default`；P5 Phone 前端现已按对话自动传入 `activeThread.id`）
   - `X-T3-New-Thread: 1`（`t3_new_thread: true`）：强制为当前会话开启新线程
   - 非流式成功响应会返回 `X-T3-Thread-Id` 响应头，便于客户端记录复用。
