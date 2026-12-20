@@ -1,3 +1,4 @@
+import CryptoKit
 import Foundation
 import Security
 
@@ -39,6 +40,17 @@ final class AIChatService {
         var profiles = [Profile.empty]
     }
 
+    private struct BundledPreset: Decodable {
+        let id: String?
+        let name: String?
+        let provider: Provider?
+        let baseUrl: String
+        let model: String?
+        let cachedModels: [String]?
+        let apiKey: String?
+        let activate: Bool?
+    }
+
     private struct ServiceError: LocalizedError {
         let errorDescription: String?
 
@@ -71,6 +83,7 @@ final class AIChatService {
     private let defaults = UserDefaults.standard
     private let profilesKey = "p5_phone_ai_profiles_v2"
     private let legacyConfigKey = "p5_phone_ai_config_v1"
+    private let presetHashKey = "p5_phone_ai_preset_hash_v1"
     private var modelFetches: [String: UUID] = [:]
 
     private func keychainQuery(profileId: String?) -> [String: Any] {
@@ -84,8 +97,8 @@ final class AIChatService {
     private let redirectGuard = RedirectGuard()
     private let session: URLSession = {
         let configuration = URLSessionConfiguration.ephemeral
-        configuration.timeoutIntervalForRequest = 45
-        configuration.timeoutIntervalForResource = 45
+        configuration.timeoutIntervalForRequest = 120
+        configuration.timeoutIntervalForResource = 180
         return URLSession(configuration: configuration)
     }()
 
@@ -94,7 +107,7 @@ final class AIChatService {
             if let data = saved as? Data,
                let store = try? JSONDecoder().decode(ProfileStore.self, from: data),
                store.profiles.contains(where: { $0.id == store.activeProfileId }) {
-                return store
+                return applyBundledPresetIfNeeded(to: store)
             }
             throw ServiceError("无法读取 AI 接口设置。")
         }
@@ -115,7 +128,74 @@ final class AIChatService {
             try writeApiKey(key, profileId: Profile.empty.id)
         }
         defaults.set(data, forKey: profilesKey)
-        return store
+        return applyBundledPresetIfNeeded(to: store)
+    }
+
+    private func applyBundledPresetIfNeeded(to existing: ProfileStore) -> ProfileStore {
+        guard let url = Bundle.main.url(forResource: "navi-preset.local", withExtension: "json"),
+              let data = try? Data(contentsOf: url) else {
+            return existing
+        }
+        let digest = SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined()
+        if defaults.string(forKey: presetHashKey) == digest {
+            return existing
+        }
+        guard let preset = try? JSONDecoder().decode(BundledPreset.self, from: data),
+              let rawBaseUrl = nonEmpty(preset.baseUrl) else {
+            return existing
+        }
+        let provider = preset.provider ?? .openai
+        guard let parsedUrl = try? urlComponents(rawBaseUrl, provider: provider) else {
+            return existing
+        }
+
+        let id = nonEmpty(preset.id) ?? "local-preset"
+        let name = nonEmpty(preset.name) ?? (parsedUrl.host ?? "Navi")
+        let model = nonEmpty(preset.model) ?? ""
+        var cachedModels = uniqueModels(preset.cachedModels ?? [])
+        if !model.isEmpty && !cachedModels.contains(model) {
+            cachedModels.insert(model, at: 0)
+        }
+        let next = Profile(
+            id: id,
+            name: name,
+            provider: provider,
+            baseUrl: parsedUrl.string ?? rawBaseUrl,
+            model: model,
+            cachedModels: Array(cachedModels.prefix(300))
+        )
+
+        var store = existing
+        let isOnlyBlankDefault =
+            store.profiles.count == 1 &&
+            store.profiles[0].id == Profile.empty.id &&
+            store.profiles[0].baseUrl.isEmpty &&
+            store.profiles[0].model.isEmpty &&
+            ((try? readApiKey(profileId: Profile.empty.id)) ?? "").isEmpty
+
+        if isOnlyBlankDefault {
+            store.profiles = [next]
+        } else if let idx = store.profiles.firstIndex(where: { $0.id == id }) {
+            store.profiles[idx] = next
+        } else {
+            store.profiles.append(next)
+        }
+        if preset.activate != false || isOnlyBlankDefault {
+            store.activeProfileId = id
+        }
+
+        do {
+            let encoded = try JSONEncoder().encode(store)
+            if let key = nonEmpty(preset.apiKey) {
+                try writeApiKey(key, profileId: id)
+            }
+            defaults.set(encoded, forKey: profilesKey)
+            defaults.set(digest, forKey: presetHashKey)
+            return store
+        } catch {
+            // Keep preset hash unset so locked-device Keychain failures retry cleanly on next launch.
+            return existing
+        }
     }
 
     private func profile(id: String?) throws -> Profile {
@@ -279,13 +359,15 @@ final class AIChatService {
         return (failure == nil, latency, model, failure)
     }
 
-    func chat(systemPrompt: String, messages: [[String: String]]) async throws
+    func chat(systemPrompt: String, messages: [[String: String]], sessionId: String? = nil) async throws
         -> (reply: String, proposals: [[String: Any]]) {
         let profile = try profile(id: nil)
         try requireModel(profile)
         let key = try requiredApiKey(profileId: profile.id)
         do {
-            let text = try await completion(profile, key: key, systemPrompt: systemPrompt, messages: messages, test: false)
+            let text = try await completion(
+                profile, key: key, systemPrompt: systemPrompt, messages: messages, test: false, sessionId: sessionId
+            )
             return parseChat(text, key: key)
         } catch {
             throw ServiceError(redact(error.localizedDescription, key: key))
@@ -295,6 +377,7 @@ final class AIChatService {
     func chatStream(
         systemPrompt: String,
         messages: [[String: String]],
+        sessionId: String? = nil,
         onDelta: @escaping @Sendable (_ contentDelta: String, _ thinkingDelta: String) -> Void
     ) async throws -> StreamChatResult {
         let start = DispatchTime.now().uptimeNanoseconds
@@ -302,7 +385,8 @@ final class AIChatService {
         try requireModel(profile)
         let key = try requiredApiKey(profileId: profile.id)
         let request = try completionRequest(
-            profile, key: key, systemPrompt: systemPrompt, messages: messages, test: false, stream: true
+            profile, key: key, systemPrompt: systemPrompt, messages: messages,
+            test: false, stream: true, sessionId: sessionId
         )
 
         var reply = ""
@@ -551,9 +635,12 @@ final class AIChatService {
     }
 
     private func completion(
-        _ config: Profile, key: String, systemPrompt: String, messages: [[String: String]], test: Bool
+        _ config: Profile, key: String, systemPrompt: String, messages: [[String: String]],
+        test: Bool, sessionId: String? = nil
     ) async throws -> String {
-        let request = try completionRequest(config, key: key, systemPrompt: systemPrompt, messages: messages, test: test)
+        let request = try completionRequest(
+            config, key: key, systemPrompt: systemPrompt, messages: messages, test: test, sessionId: sessionId
+        )
         let json = try await responseObject(for: request, key: key)
         let text: String?
         switch config.provider {
@@ -579,14 +666,17 @@ final class AIChatService {
 
     private func completionRequest(
         _ config: Profile, key: String, systemPrompt: String, messages: [[String: String]],
-        test: Bool, stream: Bool = false
+        test: Bool, stream: Bool = false, sessionId: String? = nil
     ) throws -> URLRequest {
-        var request = URLRequest(url: try endpoint(config, stream: stream), timeoutInterval: 45)
+        var request = URLRequest(url: try endpoint(config, stream: stream), timeoutInterval: 120)
         request.httpMethod = "POST"
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
 
         if stream { request.setValue("text/event-stream, application/json", forHTTPHeaderField: "Accept") }
         authorize(&request, provider: config.provider, key: key)
+        if config.provider == .openai, let session = sanitizedSessionId(sessionId) {
+            request.setValue(session, forHTTPHeaderField: "X-Navi-Session")
+        }
 
         var body: [String: Any]
         switch config.provider {
@@ -751,6 +841,14 @@ final class AIChatService {
             fields["points"] = points
         }
         return fields
+    }
+
+    private func sanitizedSessionId(_ value: String?) -> String? {
+        guard let raw = nonEmpty(value) else { return nil }
+        let allowed = CharacterSet(charactersIn: "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789._:-")
+        let mapped = raw.unicodeScalars.map { allowed.contains($0) ? Character($0) : "_" }
+        let trimmed = String(mapped.prefix(64))
+        return trimmed.isEmpty ? nil : trimmed
     }
 
     private func nonEmpty(_ value: Any?) -> String? {

@@ -616,7 +616,11 @@ async function fetchWebModels(profileId) {
   }
 }
 
-async function callWebAI({ profileId, systemPrompt, messages, maxTokens }) {
+function normalizeSessionId(value) {
+  return String(value || "").trim().replace(/[^A-Za-z0-9._:-]/g, "_").slice(0, 64);
+}
+
+async function callWebAI({ profileId, systemPrompt, messages, maxTokens, sessionId }) {
   const store = loadWebRawStore();
   const cfg = getWebProfileById(store, profileId);
   if (!cfg?.apiKey) {
@@ -627,8 +631,9 @@ async function callWebAI({ profileId, systemPrompt, messages, maxTokens }) {
   }
 
   const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), 45000);
+  const timer = setTimeout(() => controller.abort(), 120000);
   const startedAt = performance.now();
+  const cleanSession = normalizeSessionId(sessionId);
 
   try {
     if (cfg.provider === "gemini") {
@@ -689,7 +694,8 @@ async function callWebAI({ profileId, systemPrompt, messages, maxTokens }) {
       method: "POST",
       headers: {
         "Content-Type": "application/json",
-        Authorization: `Bearer ${cfg.apiKey}`
+        Authorization: `Bearer ${cfg.apiKey}`,
+        ...(cleanSession ? { "X-Navi-Session": cleanSession } : {})
       },
       body: JSON.stringify(body),
       signal: controller.signal
@@ -734,7 +740,7 @@ function extractTextField(val) {
   return "";
 }
 
-async function callWebAIStream({ profileId, systemPrompt, messages, signal, onDelta }) {
+async function callWebAIStream({ profileId, systemPrompt, messages, sessionId, signal, onDelta }) {
   const store = loadWebRawStore();
   const cfg = getWebProfileById(store, profileId);
   if (!cfg?.apiKey) {
@@ -745,6 +751,15 @@ async function callWebAIStream({ profileId, systemPrompt, messages, signal, onDe
   }
 
   const startedAt = performance.now();
+  const cleanSession = normalizeSessionId(sessionId);
+  const timeoutController = new AbortController();
+  const onExternalAbort = () => timeoutController.abort();
+  if (signal?.aborted) {
+    timeoutController.abort();
+  } else {
+    signal?.addEventListener("abort", onExternalAbort, { once: true });
+  }
+  const timer = setTimeout(() => timeoutController.abort(), 120000);
   let rawReply = "";
   let thinkingText = "";
   let resolvedModel = cfg.model;
@@ -778,7 +793,7 @@ async function callWebAIStream({ profileId, systemPrompt, messages, signal, onDe
           "x-goog-api-key": cfg.apiKey
         },
         body: JSON.stringify(body),
-        signal
+        signal: timeoutController.signal
       });
     } else {
       const url = normalizeOpenAIChatUrl(cfg.baseUrl);
@@ -794,7 +809,8 @@ async function callWebAIStream({ profileId, systemPrompt, messages, signal, onDe
         method: "POST",
         headers: {
           "Content-Type": "application/json",
-          Authorization: `Bearer ${cfg.apiKey}`
+          Authorization: `Bearer ${cfg.apiKey}`,
+          ...(cleanSession ? { "X-Navi-Session": cleanSession } : {})
         },
         body: JSON.stringify({
           model: cfg.model,
@@ -802,7 +818,7 @@ async function callWebAIStream({ profileId, systemPrompt, messages, signal, onDe
           temperature: 0.6,
           stream: true
         }),
-        signal
+        signal: timeoutController.signal
       });
     }
 
@@ -892,9 +908,12 @@ async function callWebAIStream({ profileId, systemPrompt, messages, signal, onDe
     };
   } catch (err) {
     if (err?.name === "AbortError") {
-      return { ok: false, cancelled: true, error: "已停止生成" };
+      return { ok: false, cancelled: Boolean(signal?.aborted), error: signal?.aborted ? "已停止生成" : "请求超时，稍后再试。" };
     }
     return { ok: false, error: friendlyWebFetchError(err) };
+  } finally {
+    clearTimeout(timer);
+    signal?.removeEventListener("abort", onExternalAbort);
   }
 }
 
@@ -1170,9 +1189,9 @@ export function createAIClient({ onStoreUpdate }) {
           setTimeout(() => {
             if (pendingTests.has(requestId)) {
               pendingTests.delete(requestId);
-              resolve({ ok: false, error: "测试连接超时（45秒）" });
+              resolve({ ok: false, error: "测试连接超时（120秒）" });
             }
-          }, 47000);
+          }, 125000);
         });
       }
       const res = await callWebAI({
@@ -1185,8 +1204,9 @@ export function createAIClient({ onStoreUpdate }) {
       return { requestId, ok: true, latencyMs: res.latencyMs, model: res.model };
     },
 
-    chatStream({ systemPrompt, messages, onDelta }) {
+    chatStream({ systemPrompt, messages, sessionId, onDelta }) {
       const requestId = `cs-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`;
+      const cleanSession = normalizeSessionId(sessionId);
       if (isNativeIOS()) {
         const promise = new Promise((resolve) => {
           if (typeof onDelta === "function") {
@@ -1213,14 +1233,20 @@ export function createAIClient({ onStoreUpdate }) {
               thinkingText: String(payload.thinkingText || "").trim()
             });
           });
-          sendNativeAIChatStream({ requestId, systemPrompt, messages });
+          sendNativeAIChatStream({
+            requestId,
+            systemPrompt,
+            messages,
+            ...(cleanSession ? { sessionId: cleanSession } : {})
+          });
           setTimeout(() => {
             if (pendingChats.has(requestId)) {
               pendingChats.delete(requestId);
               pendingStreamDeltas.delete(requestId);
+              cancelNativeAIChat(requestId);
               resolve({ ok: false, error: "回复超时（120秒），请稍后再试。" });
             }
-          }, 122000);
+          }, 130000);
         });
         return {
           promise,
@@ -1234,6 +1260,7 @@ export function createAIClient({ onStoreUpdate }) {
       const promise = callWebAIStream({
         systemPrompt,
         messages,
+        sessionId: cleanSession,
         signal: controller.signal,
         onDelta
       }).then((res) => {
@@ -1255,8 +1282,9 @@ export function createAIClient({ onStoreUpdate }) {
       };
     },
 
-    async chat({ systemPrompt, messages }) {
+    async chat({ systemPrompt, messages, sessionId }) {
       const requestId = `c-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`;
+      const cleanSession = normalizeSessionId(sessionId);
       if (isNativeIOS()) {
         return new Promise((resolve) => {
           pendingChats.set(requestId, (payload) => {
@@ -1270,17 +1298,22 @@ export function createAIClient({ onStoreUpdate }) {
               proposals: normalizeProposals(payload.proposals)
             });
           });
-          sendNativeAIChat({ requestId, systemPrompt, messages });
+          sendNativeAIChat({
+            requestId,
+            systemPrompt,
+            messages,
+            ...(cleanSession ? { sessionId: cleanSession } : {})
+          });
           setTimeout(() => {
             if (pendingChats.has(requestId)) {
               pendingChats.delete(requestId);
               resolve({ ok: false, error: "请求超时，稍后再试。" });
             }
-          }, 48000);
+          }, 125000);
         });
       }
 
-      const res = await callWebAI({ systemPrompt, messages });
+      const res = await callWebAI({ systemPrompt, messages, sessionId: cleanSession });
       if (!res.ok) return { ok: false, error: res.error };
       const parsed = parseStructuredAssistantText(res.rawReply);
       return { ok: true, reply: parsed.reply, proposals: parsed.proposals };

@@ -2,6 +2,7 @@
 design/
 ci-screenshots/
 data/schedule.local.json
+ios/navi-preset.local.json
 ios/P5Phone.xcodeproj/xcuserdata/
 ios/P5Phone.xcodeproj/project.xcworkspace/xcuserdata/
 ios/DerivedData/

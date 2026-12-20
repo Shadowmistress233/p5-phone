@@ -3875,6 +3875,7 @@ async function sendSnsMessage(rawText, options = {}) {
   const streamHandle = aiClient.chatStream({
     systemPrompt,
     messages: bounded.messages,
+    sessionId: activeThread.id,
     onDelta(contentDelta, thinkingDelta) {
       if (!snsStreamState) return;
       if (contentDelta) snsStreamState.rawContent += contentDelta;

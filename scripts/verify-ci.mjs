@@ -30,7 +30,7 @@ function fail(msg) {
 }
 
 // 1. JS syntax check
-const jsFiles = ["app.js", "map-svg.js", "sns-ai.js", "native-bridge.js", "sw.js"];
+const jsFiles = ["app.js", "map-svg.js", "sns-ai.js", "native-bridge.js", "sw.js", "tools/navi-bridge/server.mjs"];
 for (const file of jsFiles) {
   try {
     execFileSync(process.execPath, ["--check", path.join(ROOT, file)], { stdio: "pipe" });
@@ -88,8 +88,20 @@ if (!/assets\/landmarks\/[^"]+loading="lazy"/.test(appText)) {
   fail("Guardrail violation: do not put loading=\"lazy\" on landmark sticker images inside hidden sheets");
 }
 
-const secretScanFiles = [...jsFiles, "index.html", "styles.css", "deploy.sh", ...jsonFiles];
-const secretPattern = /(sk-proj-[A-Za-z0-9_-]{16,}|AIza[0-9A-Za-z_-]{20,}|ghp_[0-9A-Za-z]{20,}|DEVELOPMENT_TEAM\s*=\s*[A-Z0-9]{10})/;
+const secretScanFiles = [
+  ...jsFiles,
+  "index.html",
+  "styles.css",
+  "deploy.sh",
+  "tools/navi-bridge/README.md",
+  "tools/navi-bridge/install-launchd.sh",
+  "ios/scripts/sync-web.sh",
+  "ios/P5Phone/Services/AIChatService.swift",
+  "ios/P5Phone/Services/AppBridgeController.swift",
+  "docs/decisions-t3-sns-backend.md",
+  ...jsonFiles
+];
+const secretPattern = /(sk-proj-[A-Za-z0-9_-]{16,}|AIza[0-9A-Za-z_-]{20,}|ghp_[0-9A-Za-z]{20,}|p5local-[0-9a-f]{16,}|[A-Za-z0-9-]+\.ts\.net|DEVELOPMENT_TEAM\s*=\s*[A-Z0-9]{10})/;
 let secretHit = false;
 for (const file of secretScanFiles) {
   const txt = fs.readFileSync(path.join(ROOT, file), "utf8");

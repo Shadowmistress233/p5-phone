@@ -301,15 +301,21 @@ final class AppBridgeController: ObservableObject {
                 send("aiChatResult", ["requestId": requestId, "ok": false, "error": "AI 对话消息格式无效。"])
                 return
             }
+            let sessionId = payload["sessionId"] as? String
             if type == "ai.chat.stream" {
-                startChatStream(requestId: requestId, systemPrompt: systemPrompt, messages: messages, webView: webView)
+                startChatStream(
+                    requestId: requestId, systemPrompt: systemPrompt, messages: messages,
+                    sessionId: sessionId, webView: webView
+                )
                 return
             }
             Task { [weak self, weak webView] in
                 guard let self else { return }
                 var fields: [String: Any] = ["requestId": requestId, "ok": true]
                 do {
-                    let result = try await aiChat.chat(systemPrompt: systemPrompt, messages: messages)
+                    let result = try await aiChat.chat(
+                        systemPrompt: systemPrompt, messages: messages, sessionId: sessionId
+                    )
                     fields["reply"] = result.reply
                     fields["proposals"] = result.proposals
                 } catch {
@@ -362,7 +368,8 @@ final class AppBridgeController: ObservableObject {
     }
 
     private func startChatStream(
-        requestId: String, systemPrompt: String, messages: [[String: String]], webView: WKWebView
+        requestId: String, systemPrompt: String, messages: [[String: String]],
+        sessionId: String?, webView: WKWebView
     ) {
         activeChatTasks[requestId] = Task { [weak self, weak webView] in
             guard let self else { return }
@@ -374,7 +381,9 @@ final class AppBridgeController: ObservableObject {
             }
             var fields: [String: Any] = ["requestId": requestId, "ok": true]
             do {
-                let result = try await aiChat.chatStream(systemPrompt: systemPrompt, messages: messages) { content, thinking in
+                let result = try await aiChat.chatStream(
+                    systemPrompt: systemPrompt, messages: messages, sessionId: sessionId
+                ) { content, thinking in
                     // AIChatService invokes the callback synchronously on the main actor.
                     MainActor.assumeIsolated { batch.append(content, thinking) }
                 }
