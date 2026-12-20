@@ -67,6 +67,18 @@ final class CalendarService {
             }
     }
 
+    func eventsByDate(from startDateKey: String, days: Int) -> [String: [[String: Any]]]? {
+        guard status == .authorized, let startDay = date(from: startDateKey) else { return nil }
+        let clamped = max(1, min(14, days))
+        var result: [String: [[String: Any]]] = [:]
+        for offset in 0..<clamped {
+            guard let day = calendar.date(byAdding: .day, value: offset, to: startDay) else { continue }
+            let key = dateFormatter.string(from: day)
+            result[key] = events(for: key) ?? []
+        }
+        return result
+    }
+
     func createEvent(title: String, dateKey: String, slotId: String, location: String?) throws {
         guard status == .authorized else { throw CreationError.unauthorized }
         let title = title.trimmingCharacters(in: .whitespacesAndNewlines)

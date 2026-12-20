@@ -371,6 +371,18 @@
             <input type="file" id="input-navi-avatar" accept="image/*" hidden />
           </label>
 
+          <button type="button" id="sys-go-sync" class="sys-menu-item">
+            <span class="sys-menu-left">
+              <img class="sys-menu-art" src="./assets/landmarks/transit-rail.png" alt="" aria-hidden="true" />
+              <span class="sys-menu-title">云同步 · MCP</span>
+            </span>
+            <span class="sys-menu-right">
+              <span id="sys-sync-dot" class="sys-status-dot" aria-hidden="true"></span>
+              <span id="sys-sync-summary" class="sys-menu-sub">未配对</span>
+              <span class="sys-menu-arrow">›</span>
+            </span>
+          </button>
+
           <button type="button" id="sys-go-ios" class="sys-menu-item is-hidden">
             <span class="sys-menu-left">
               <img class="sys-menu-art" src="./assets/landmarks/transit-metro.png" alt="" aria-hidden="true" />
@@ -393,7 +405,7 @@
             </span>
           </button>
         </nav>
-        <div class="sys-version-foot">P5 Phone · v1.4.1</div>
+        <div class="sys-version-foot">P5 Phone · v1.5.0</div>
       </div>
 
       <!-- LEVEL 2A: NAVI API PROFILES LIST -->
@@ -457,7 +469,34 @@
         </div>
       </form>
 
-      <!-- LEVEL 2B: iOS SYSTEM INTEGRATIONS -->
+      <!-- LEVEL 2B: CLOUD SYNC / MCP -->
+      <form id="settings-sync-pane" class="settings-pane is-hidden">
+        <h1 class="settings-sub-title">云同步 · MCP</h1>
+        <div class="sns-config-fields">
+          <div class="field-group">
+            <label class="field-label" for="sync-cfg-url">服务器地址</label>
+            <input id="sync-cfg-url" class="line-input" type="url" inputmode="url" autocapitalize="off" autocorrect="off" spellcheck="false" placeholder="https://navi.example.org" />
+          </div>
+          <div class="field-group">
+            <label class="field-label" for="sync-cfg-key">
+              手机配对码 <span id="sync-cfg-key-hint" class="sns-key-hint"></span>
+            </label>
+            <input id="sync-cfg-key" class="line-input" type="password" autocapitalize="off" autocorrect="off" spellcheck="false" placeholder="填入 NAVI_PHONE_KEY" />
+          </div>
+        </div>
+
+        <div id="sync-cfg-note" class="sns-cfg-note"></div>
+
+        <div class="edit-footer-stack">
+          <button type="submit" id="btn-sync-pair" class="slash-cta">配对并同步</button>
+          <div class="edit-secondary-row">
+            <button type="button" id="btn-sync-now" class="plain-link">立即同步</button>
+            <button type="button" id="btn-sync-clear" class="plain-link plain-link-danger">解除配对</button>
+          </div>
+        </div>
+      </form>
+
+      <!-- LEVEL 2C: iOS SYSTEM INTEGRATIONS -->
       <div id="settings-ios-pane" class="settings-pane is-hidden">
         <h1 class="settings-sub-title">系统联动</h1>
         <div id="settings-ios-list" class="settings-list"></div>

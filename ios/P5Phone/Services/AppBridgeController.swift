@@ -73,10 +73,12 @@ final class AppBridgeController: ObservableObject {
     private let reminders = RemindersService()
     private let notifications = NotificationService.shared
     private let aiChat = AIChatService()
+    private let naviSync = NaviSyncService()
     private weak var webView: WKWebView?
     private var isReady = false
     private var pendingActions: [Action] = []
     private var activeChatTasks: [String: Task<Void, Never>] = [:]
+    private var isSyncInFlight = false
 
     private init() {}
 
@@ -94,6 +96,20 @@ final class AppBridgeController: ObservableObject {
 
     func resetReadiness(for webView: WKWebView) {
         if self.webView === webView { isReady = false }
+    }
+
+    func notifyAppForeground() {
+        guard isReady, webView != nil else { return }
+        let today = calendar.todayKey()
+        if calendar.status == .authorized {
+            sendCalendarEvents(for: today)
+        }
+        Task {
+            if reminders.status == .authorized {
+                await sendRemindersList(for: today)
+            }
+        }
+        send("appForeground", ["dateKey": today])
     }
 
     func dispatch(_ action: Action) {
@@ -168,6 +184,7 @@ final class AppBridgeController: ObservableObject {
             }
             sendRemindersStatus()
             send("aiConfig", aiChat.publicConfigPayload())
+            send("syncConfig", naviSync.publicConfigPayload())
             Task {
                 if reminders.status == .authorized {
                     await sendRemindersList(for: calendar.todayKey())
@@ -309,6 +326,32 @@ final class AppBridgeController: ObservableObject {
                let json = String(data: data, encoding: .utf8) {
                 UserDefaults.standard.set(json, forKey: Self.mirrorKey)
             }
+        case "sync.config.get":
+            send("syncConfig", naviSync.publicConfigPayload())
+        case "sync.pair":
+            guard let requestId = payload["requestId"] as? String else { return }
+            let serverUrl = (payload["serverUrl"] as? String) ?? ""
+            let phoneKey = (payload["phoneKey"] as? String) ?? ""
+            Task { [weak self, weak webView] in
+                guard let self else { return }
+                var fields: [String: Any] = ["requestId": requestId, "ok": true]
+                do {
+                    let config = try await naviSync.pair(serverUrl: serverUrl, phoneKey: phoneKey)
+                    fields.merge(config) { current, _ in current }
+                } catch {
+                    fields["ok"] = false
+                    fields["error"] = error.localizedDescription
+                }
+                guard let webView, self.webView === webView else { return }
+                send("syncPairResult", fields)
+                send("syncConfig", naviSync.publicConfigPayload())
+            }
+        case "sync.clear":
+            naviSync.clearPairing()
+            send("syncConfig", naviSync.publicConfigPayload())
+        case "sync.run":
+            guard let requestId = payload["requestId"] as? String else { return }
+            runCloudSync(requestId: requestId, payload: payload, webView: webView)
         case "openUrl":
             if let value = payload["url"] as? String, let url = URL(string: value) {
                 openExternalURL(url)
@@ -440,6 +483,126 @@ final class AppBridgeController: ObservableObject {
     private func sendNotificationsStatus() async {
         let current = await notifications.status()
         send("notificationsStatus", ["status": current.status, "scheduledCount": current.scheduledCount])
+    }
+
+    private func runCloudSync(requestId: String, payload: [String: Any], webView: WKWebView) {
+        guard !isSyncInFlight else {
+            send("syncResult", ["requestId": requestId, "ok": false, "skipped": true, "error": "同步正在进行中"])
+            return
+        }
+        isSyncInFlight = true
+        Task { [weak self, weak webView] in
+            guard let self else { return }
+            defer { self.isSyncInFlight = false }
+            let todayKey = calendar.todayKey()
+
+            var body: [String: Any] = [
+                "clientVersion": payload["clientVersion"] ?? 0,
+                "dirty": (payload["dirty"] as? Bool) ?? false
+            ]
+            if let state = payload["state"] as? [String: Any] {
+                body["state"] = state
+            }
+            if let scheduleTemplate = payload["scheduleTemplate"] as? [String: Any] {
+                body["scheduleTemplate"] = scheduleTemplate
+            }
+            if let ackInboxIds = payload["ackInboxIds"] as? [String], !ackInboxIds.isEmpty {
+                body["ackInboxIds"] = ackInboxIds
+            }
+            if calendar.status == .authorized,
+               let calDays = calendar.eventsByDate(from: todayKey, days: 7) {
+                body["calendarDays"] = calDays
+            }
+            if reminders.status == .authorized,
+               let currentReminders = await reminders.fetchReminders(for: todayKey) {
+                body["reminders"] = currentReminders
+            }
+
+            do {
+                var response = try await naviSync.sync(payload: body)
+
+                // Execute queued Apple Reminder commands only when Reminders permission is authorized
+                if reminders.status == .authorized,
+                   let commands = response["reminderCommands"] as? [[String: Any]], !commands.isEmpty {
+                    let appliedKey = "p5_phone_applied_rem_cmds_v1"
+                    var appliedIds = UserDefaults.standard.stringArray(forKey: appliedKey) ?? []
+                    var appliedSet = Set(appliedIds)
+                    var results: [[String: Any]] = []
+
+                    for cmd in commands {
+                        guard let id = cmd["id"] as? String,
+                              let op = cmd["op"] as? String,
+                              let cmdPayload = cmd["payload"] as? [String: Any] else { continue }
+                        if appliedSet.contains(id) {
+                            results.append(["id": id, "ok": true])
+                            continue
+                        }
+                        do {
+                            if op == "create" {
+                                guard let title = cmdPayload["title"] as? String else {
+                                    throw NSError(domain: "P5Sync", code: 1, userInfo: [NSLocalizedDescriptionKey: "缺少标题"])
+                                }
+                                try reminders.createReminder(
+                                    title: title,
+                                    dateKey: cmdPayload["dateKey"] as? String,
+                                    slotId: cmdPayload["slotId"] as? String,
+                                    notes: cmdPayload["notes"] as? String
+                                )
+                                appliedSet.insert(id)
+                                appliedIds.append(id)
+                                results.append(["id": id, "ok": true])
+                            } else if op == "complete" {
+                                guard let remId = cmdPayload["id"] as? String else {
+                                    throw NSError(domain: "P5Sync", code: 2, userInfo: [NSLocalizedDescriptionKey: "缺少提醒 ID"])
+                                }
+                                let completed = (cmdPayload["completed"] as? Bool) ?? true
+                                try reminders.setCompleted(id: remId, completed: completed)
+                                appliedSet.insert(id)
+                                appliedIds.append(id)
+                                results.append(["id": id, "ok": true])
+                            } else {
+                                results.append(["id": id, "ok": false, "error": "未知指令类型"])
+                            }
+                        } catch {
+                            results.append(["id": id, "ok": false, "error": error.localizedDescription])
+                        }
+                    }
+
+                    if appliedIds.count > 100 {
+                        appliedIds = Array(appliedIds.suffix(100))
+                    }
+                    UserDefaults.standard.set(appliedIds, forKey: appliedKey)
+
+                    if !results.isEmpty {
+                        let refreshedReminders = await reminders.fetchReminders(for: todayKey) ?? []
+                        let ackBody: [String: Any] = [
+                            "clientVersion": response["version"] ?? 0,
+                            "dirty": false,
+                            "reminderCommandResults": results,
+                            "reminders": refreshedReminders
+                        ]
+                        if let ackResp = try? await naviSync.sync(payload: ackBody) {
+                            response = ackResp
+                        }
+                        await sendRemindersList(for: todayKey)
+                    }
+                }
+
+                guard let webView, self.webView === webView else { return }
+                var out = response
+                out["requestId"] = requestId
+                out["ok"] = true
+                send("syncResult", out)
+                send("syncConfig", naviSync.publicConfigPayload())
+            } catch {
+                guard let webView, self.webView === webView else { return }
+                send("syncResult", [
+                    "requestId": requestId,
+                    "ok": false,
+                    "error": error.localizedDescription
+                ])
+            }
+        }
     }
 
     private func send(_ type: String, _ fields: [String: Any]) {

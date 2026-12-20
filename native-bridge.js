@@ -130,6 +130,22 @@ export function cancelNativeAIChat(requestId) {
   post("ai.chat.cancel", { requestId });
 }
 
+export function requestSyncConfig() {
+  post("sync.config.get");
+}
+
+export function pairNativeSync(payload) {
+  post("sync.pair", payload);
+}
+
+export function clearNativeSync() {
+  post("sync.clear");
+}
+
+export function runNativeSync(payload) {
+  post("sync.run", payload);
+}
+
 export function openExternalUrl(url) {
   post("openUrl", { url });
 }

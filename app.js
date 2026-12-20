@@ -31,6 +31,10 @@ import {
   requestAndScheduleNotifications,
   clearNativeNotifications,
   syncStateMirror,
+  requestSyncConfig,
+  pairNativeSync,
+  clearNativeSync,
+  runNativeSync,
   onNativeEvent
 } from "./native-bridge.js";
 
@@ -134,6 +138,65 @@ let deleteConfirmArmed = false;
 let editDraftStat = "engineering";
 let editDraftKind = "course";
 let toastTimer = null;
+
+// Cloud Sync / MCP state (unified SQLite sync for iOS Native Shell & Web)
+const SYNC_META_KEY = "p5-phone-sync-v1";
+const syncMeta = (() => {
+  try {
+    const parsed = JSON.parse(localStorage.getItem(SYNC_META_KEY) || "{}");
+    return {
+      version: Math.max(0, Number(parsed.version) || 0),
+      dirty: Boolean(parsed.dirty),
+      lastSyncAt: Number(parsed.lastSyncAt) || 0,
+      serverUrl: String(parsed.serverUrl || ""),
+      webToken: String(parsed.webToken || "")
+    };
+  } catch {
+    return { version: 0, dirty: false, lastSyncAt: 0, serverUrl: "", webToken: "" };
+  }
+})();
+let nativeSyncConfig = { configured: false, serverUrl: "", hasToken: false, lastSyncAt: 0 };
+let isWebCookieSyncActive = false;
+let isPrivateScheduleLoaded = false;
+let hasExistingLocalState = (() => {
+  try {
+    return Boolean(localStorage.getItem(STORAGE_KEY) || LEGACY_KEYS.some((k) => localStorage.getItem(k)));
+  } catch {
+    return false;
+  }
+})();
+let hasBootSyncedNative = false;
+let isCloudSyncing = false;
+let syncQueued = false;
+let syncReqSeq = 0;
+let isCloudPairing = false;
+let localEditSeq = 0;
+let syncStatusText = "";
+let syncStatusKind = ""; // "" | "ok" | "err"
+let syncDebounceTimer = null;
+let pendingAckInboxIds = [];
+const pendingNativeSyncReqs = new Map();
+const pendingNativePairReqs = new Map();
+
+function persistSyncMeta() {
+  try {
+    localStorage.setItem(SYNC_META_KEY, JSON.stringify({
+      version: syncMeta.version,
+      dirty: syncMeta.dirty,
+      lastSyncAt: syncMeta.lastSyncAt,
+      serverUrl: syncMeta.serverUrl,
+      webToken: syncMeta.webToken
+    }));
+  } catch {
+    // Ignore quota errors
+  }
+}
+
+function isCloudSyncEnabled() {
+  if (isNativeIOS()) return Boolean(nativeSyncConfig.configured);
+  if (isWebCookieSyncActive) return true;
+  return Boolean(syncMeta.serverUrl && syncMeta.webToken);
+}
 
 // Native iOS Calendar, Reminders & Notifications state (populated only inside iOS WKWebView)
 let nativeCalendarStatus = "notDetermined";
@@ -354,9 +417,15 @@ function loadState() {
   }
 }
 
-function saveState() {
+function saveState(options = {}) {
   localStorage.setItem(STORAGE_KEY, JSON.stringify(appState));
   pushNativeStateMirror();
+  if (!options.fromSync) {
+    localEditSeq += 1;
+    syncMeta.dirty = true;
+    persistSyncMeta();
+    scheduleCloudSync(1200);
+  }
 }
 
 function getLocations() {
@@ -3089,6 +3158,7 @@ function renderSettings() {
     home: document.getElementById("settings-home"),
     "api-list": document.getElementById("settings-api-list"),
     "api-edit": document.getElementById("sns-panel-api"),
+    sync: document.getElementById("settings-sync-pane"),
     ios: document.getElementById("settings-ios-pane"),
     backup: document.getElementById("settings-backup-pane")
   };
@@ -3101,6 +3171,7 @@ function renderSettings() {
     pageTag.textContent = settingsPage === "home" ? "SYSTEM"
       : settingsPage === "api-list" ? "NAVI"
       : settingsPage === "api-edit" ? "CONFIG"
+      : settingsPage === "sync" ? "SYNC"
       : settingsPage === "ios" ? "IOS"
       : "BACKUP";
   }
@@ -3121,8 +3192,53 @@ function renderSettings() {
       apiSum.textContent = "未连接";
     }
   }
+  const syncDot = document.getElementById("sys-sync-dot");
+  const syncSum = document.getElementById("sys-sync-summary");
+  const syncReady = isCloudSyncEnabled();
+  if (syncDot) syncDot.classList.toggle("is-ready", syncReady);
+  if (syncSum) {
+    if (isCloudSyncing) syncSum.textContent = "同步中";
+    else if (syncReady) syncSum.textContent = syncMeta.version > 0 ? `v${syncMeta.version}` : "已配对";
+    else syncSum.textContent = "未配对";
+  }
+
   const iosBtn = document.getElementById("sys-go-ios");
   if (iosBtn) iosBtn.classList.toggle("is-hidden", !isNativeIOS());
+
+  if (settingsPage === "sync") {
+    const urlEl = document.getElementById("sync-cfg-url");
+    const hintEl = document.getElementById("sync-cfg-key-hint");
+    const noteEl = document.getElementById("sync-cfg-note");
+    const nowBtn = document.getElementById("btn-sync-now");
+    const clearBtn = document.getElementById("btn-sync-clear");
+    const pairBtn = document.getElementById("btn-sync-pair");
+    const savedUrl = isNativeIOS()
+      ? (nativeSyncConfig.serverUrl || "")
+      : (isWebCookieSyncActive ? window.location.origin : (syncMeta.serverUrl || ""));
+    if (urlEl && !urlEl.value.trim() && savedUrl) urlEl.value = savedUrl;
+    if (hintEl) hintEl.textContent = syncReady ? "已保存设备凭据" : "";
+    if (noteEl) {
+      let note = syncStatusText;
+      if (!note && syncReady && syncMeta.lastSyncAt) {
+        const dt = new Date(syncMeta.lastSyncAt);
+        const hhmm = `${String(dt.getHours()).padStart(2, "0")}:${String(dt.getMinutes()).padStart(2, "0")}`;
+        note = `最近同步 ${hhmm}（v${syncMeta.version}）`;
+      }
+      noteEl.textContent = note;
+      noteEl.classList.toggle("is-ok", syncStatusKind === "ok");
+      noteEl.classList.toggle("is-err", syncStatusKind === "err");
+    }
+    if (pairBtn) {
+      pairBtn.disabled = isCloudPairing || isWebCookieSyncActive;
+      pairBtn.classList.toggle("is-hidden", isWebCookieSyncActive);
+    }
+    if (urlEl) urlEl.disabled = isWebCookieSyncActive;
+    const keyInputEl = document.getElementById("sync-cfg-key");
+    if (keyInputEl) keyInputEl.disabled = isWebCookieSyncActive;
+    if (nowBtn) nowBtn.classList.toggle("is-hidden", !syncReady);
+    if (clearBtn) clearBtn.classList.toggle("is-hidden", !syncReady || isWebCookieSyncActive);
+    return;
+  }
 
   if (settingsPage === "api-list") {
     renderSettingsApiList();
@@ -4105,6 +4221,82 @@ function bindEvents() {
     renderSettings();
   });
 
+  document.getElementById("sys-go-sync").addEventListener("click", () => {
+    settingsPage = "sync";
+    syncStatusText = "";
+    syncStatusKind = "";
+    if (isNativeIOS()) requestSyncConfig();
+    haptic("selection");
+    renderSettings();
+  });
+
+  document.getElementById("settings-sync-pane").addEventListener("submit", async (ev) => {
+    ev.preventDefault();
+    if (isCloudPairing) return;
+    const urlEl = document.getElementById("sync-cfg-url");
+    const keyEl = document.getElementById("sync-cfg-key");
+    const serverUrl = String(urlEl?.value || "").trim().replace(/\/+$/, "");
+    const phoneKey = String(keyEl?.value || "").trim();
+    if (!serverUrl || !phoneKey) {
+      syncStatusText = "请填写服务器地址和手机配对码";
+      syncStatusKind = "err";
+      renderSettings();
+      return;
+    }
+    isCloudPairing = true;
+    syncStatusText = "正在配对…";
+    syncStatusKind = "";
+    renderSettings();
+
+    const res = await pairWithCloudServer(serverUrl, phoneKey);
+    isCloudPairing = false;
+    if (res?.ok) {
+      if (keyEl) keyEl.value = "";
+      // Reset synced version when pairing a server so existing local data merges safely
+      syncMeta.version = 0;
+      if (hasExistingLocalState) syncMeta.dirty = true;
+      persistSyncMeta();
+      syncStatusText = "配对成功，正在首次同步…";
+      syncStatusKind = "ok";
+      haptic("success");
+      renderSettings();
+      await syncWithCloud({ force: true, showFeedback: true });
+    } else {
+      syncStatusText = res?.error || "配对失败，请检查地址与配对码";
+      syncStatusKind = "err";
+      haptic("warning");
+      renderSettings();
+    }
+  });
+
+  document.getElementById("btn-sync-now").addEventListener("click", async () => {
+    haptic("selection");
+    await syncWithCloud({ force: true, showFeedback: true });
+  });
+
+  document.getElementById("btn-sync-clear").addEventListener("click", () => {
+    if (isNativeIOS()) {
+      clearNativeSync();
+    } else {
+      if (syncMeta.serverUrl && syncMeta.webToken) {
+        fetch(`${syncMeta.serverUrl}/api/unpair`, {
+          method: "POST",
+          headers: { Authorization: `Bearer ${syncMeta.webToken}` }
+        }).catch(() => {});
+      }
+      syncMeta.serverUrl = "";
+      syncMeta.webToken = "";
+    }
+    hasBootSyncedNative = false;
+    syncMeta.version = 0;
+    syncMeta.lastSyncAt = 0;
+    persistSyncMeta();
+    syncStatusText = "已解除配对";
+    syncStatusKind = "";
+    haptic("light");
+    renderSettings();
+  });
+
   document.getElementById("sys-go-ios").addEventListener("click", () => {
     settingsPage = "ios";
     haptic("selection");
@@ -4448,9 +4640,17 @@ function bindEvents() {
   });
 
   document.addEventListener("visibilitychange", () => {
-    if (document.visibilityState === "visible") checkBeijingClockTick();
+    if (document.visibilityState === "visible") {
+      checkBeijingClockTick();
+      if (isCloudSyncEnabled()) syncWithCloud();
+    }
   });
-  setInterval(checkBeijingClockTick, 30000);
+  setInterval(() => {
+    checkBeijingClockTick();
+    if (document.visibilityState === "visible" && isCloudSyncEnabled()) {
+      syncWithCloud();
+    }
+  }, 30000);
 }
 
 function applyHashRoute() {
@@ -4610,11 +4810,273 @@ function attachNativeBridge() {
 
   onNativeEvent("action", handleNativeAction);
 
+  onNativeEvent("syncConfig", (payload) => {
+    if (!payload || typeof payload !== "object") return;
+    const wasConfigured = nativeSyncConfig.configured;
+    nativeSyncConfig = {
+      configured: Boolean(payload.configured),
+      serverUrl: String(payload.serverUrl || ""),
+      hasToken: Boolean(payload.hasToken),
+      lastSyncAt: Number(payload.lastSyncAt || 0)
+    };
+    if (nativeSyncConfig.lastSyncAt) {
+      syncMeta.lastSyncAt = nativeSyncConfig.lastSyncAt;
+      persistSyncMeta();
+    }
+    if (currentView === "settings") renderSettings();
+    // Trigger initial sync once on launch/first pair, never on every sync completion
+    if (nativeSyncConfig.configured && (!wasConfigured || !hasBootSyncedNative) && scheduleData) {
+      hasBootSyncedNative = true;
+      scheduleCloudSync(250);
+    }
+  });
+
+  onNativeEvent("syncPairResult", (payload) => {
+    const reqId = payload?.requestId;
+    const resolve = reqId ? pendingNativePairReqs.get(reqId) : null;
+    if (resolve) {
+      pendingNativePairReqs.delete(reqId);
+      resolve(payload);
+    }
+  });
+
+  onNativeEvent("syncResult", (payload) => {
+    const reqId = payload?.requestId;
+    const resolve = reqId ? pendingNativeSyncReqs.get(reqId) : null;
+    if (resolve) {
+      pendingNativeSyncReqs.delete(reqId);
+      resolve(payload);
+    }
+  });
+
+  onNativeEvent("appForeground", () => {
+    checkBeijingClockTick();
+    if (isCloudSyncEnabled()) syncWithCloud();
+  });
+
   requestCalendarStatus();
   requestRemindersStatus();
   requestNotificationsStatus();
+  requestSyncConfig();
   pushNativeStateMirror();
   notifyReady();
+}
+
+function scheduleCloudSync(delayMs = 1200) {
+  if (!isCloudSyncEnabled()) return;
+  if (syncDebounceTimer) clearTimeout(syncDebounceTimer);
+  syncDebounceTimer = setTimeout(() => {
+    syncDebounceTimer = null;
+    syncWithCloud();
+  }, delayMs);
+}
+
+function pairWithCloudServer(serverUrl, phoneKey) {
+  if (isNativeIOS()) {
+    const requestId = `sp-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`;
+    return new Promise((resolve) => {
+      pendingNativePairReqs.set(requestId, resolve);
+      pairNativeSync({ requestId, serverUrl, phoneKey });
+      setTimeout(() => {
+        if (pendingNativePairReqs.has(requestId)) {
+          pendingNativePairReqs.delete(requestId);
+          resolve({ ok: false, error: "配对超时，请检查网络" });
+        }
+      }, 22000);
+    });
+  }
+
+  return fetch(`${serverUrl}/api/pair`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ phoneKey, deviceName: "Web" })
+  })
+    .then(async (res) => {
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok || !data?.deviceToken) {
+        return { ok: false, error: data?.error || `配对失败 (HTTP ${res.status})` };
+      }
+      syncMeta.serverUrl = serverUrl;
+      syncMeta.webToken = data.deviceToken;
+      persistSyncMeta();
+      return { ok: true };
+    })
+    .catch(() => ({ ok: false, error: "无法连接服务器（网页端跨域会被拦截，请改用同源 /navi.html 或 iOS 原生 App）" }));
+}
+
+function applyInboxMessages(inbox) {
+  if (!Array.isArray(inbox) || inbox.length === 0) return [];
+  const acked = [];
+  let addedAny = false;
+  const activeThread = getActiveSnsThread();
+
+  for (const ev of inbox) {
+    if (!ev?.id || !ev?.message) continue;
+    const msgId = `mcp-${ev.id}`;
+    const seen = snsThreadStore.threads.some((th) => (th.messages || []).some((m) => m.id === msgId));
+    if (!seen) {
+      const proposals = ev.title
+        ? [{ id: msgId, type: "addSlotTask", title: ev.title, slotId: ev.slotId || "afternoon", date: ev.date || "" }]
+        : [];
+      activeThread.messages.push({
+        id: msgId,
+        fromMcp: true,
+        role: "assistant",
+        content: ev.message,
+        time: `MCP · ${formatBeijingHHMM(getBeijingNow())}`,
+        proposals
+      });
+      addedAny = true;
+    }
+    acked.push(ev.id);
+  }
+
+  if (addedAny) {
+    persistActiveSnsThread();
+    if (currentView === "sns") renderSns(true);
+    else showToast("Navi · SNS 有新消息");
+  }
+  return acked;
+}
+
+function applySyncedServerState(serverState, serverVersion) {
+  if (!serverState || typeof serverState !== "object") return;
+  appState = {
+    ...structuredClone(DEFAULT_STATE),
+    stats: { ...DEFAULT_STATE.stats, ...(serverState.stats || {}) },
+    visits: { ...DEFAULT_STATE.visits, ...(serverState.visits || {}) },
+    locations: Array.isArray(serverState.locations) ? serverState.locations : appState.locations,
+    locationActivities: serverState.locationActivities || appState.locationActivities,
+    quests: Array.isArray(serverState.quests) ? serverState.quests : appState.quests,
+    palaces: Array.isArray(serverState.palaces) ? serverState.palaces : appState.palaces,
+    naviMemories: Array.isArray(serverState.naviMemories) ? serverState.naviMemories : [],
+    days: serverState.days && typeof serverState.days === "object" ? serverState.days : {},
+    logs: Array.isArray(serverState.logs) ? serverState.logs : []
+  };
+  syncMeta.version = Number(serverVersion) || 0;
+  syncMeta.dirty = false;
+  syncMeta.lastSyncAt = Date.now();
+  hasExistingLocalState = true;
+  persistSyncMeta();
+  saveState({ fromSync: true });
+  renderAll();
+}
+
+async function syncWithCloud({ force = false, showFeedback = false } = {}) {
+  if (!isCloudSyncEnabled()) return;
+  if (isCloudSyncing) {
+    if (force) syncQueued = true;
+    return;
+  }
+  if (isSnsBusy) return;
+  if (!scheduleData) return;
+
+  isCloudSyncing = true;
+  const reqSeq = ++syncReqSeq;
+  if (currentView === "settings" && settingsPage === "sync") renderSettings();
+
+  const sentEditSeq = localEditSeq;
+  // On first-ever sync for an upgraded client with existing local data, mark dirty so server merges instead of wiping
+  const firstSyncPreserveLocal = syncMeta.version === 0 && hasExistingLocalState;
+  const effectiveDirty = syncMeta.dirty || firstSyncPreserveLocal;
+  const shouldPushState = effectiveDirty || syncMeta.version === 0;
+  const payload = {
+    clientVersion: syncMeta.version,
+    dirty: effectiveDirty,
+    ...(shouldPushState ? { state: appState } : {}),
+    ...(isPrivateScheduleLoaded && scheduleData ? {
+      scheduleTemplate: {
+        schemaVersion: scheduleData.schemaVersion || 2,
+        timezone: scheduleData.timezone || "Asia/Shanghai",
+        isPrivate: true,
+        slots: scheduleData.slots || [],
+        weeklyTemplate: scheduleData.weeklyTemplate || {}
+      }
+    } : {}),
+    ackInboxIds: pendingAckInboxIds.slice(0, 30)
+  };
+
+  try {
+    let res;
+    if (isNativeIOS()) {
+      const requestId = `sr-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`;
+      res = await new Promise((resolve) => {
+        pendingNativeSyncReqs.set(requestId, resolve);
+        runNativeSync({ requestId, ...payload });
+        setTimeout(() => {
+          if (pendingNativeSyncReqs.has(requestId)) {
+            pendingNativeSyncReqs.delete(requestId);
+            resolve({ ok: false, error: "云同步超时" });
+          }
+        }, 28000);
+      });
+    } else {
+      const endpoint = isWebCookieSyncActive
+        ? "/api/sync"
+        : `${syncMeta.serverUrl}/api/sync`;
+      const headers = { "Content-Type": "application/json", "X-P5-Navi": "1" };
+      if (!isWebCookieSyncActive && syncMeta.webToken) {
+        headers.Authorization = `Bearer ${syncMeta.webToken}`;
+      }
+      const httpRes = await fetch(endpoint, {
+        method: "POST",
+        headers,
+        body: JSON.stringify(payload),
+        signal: AbortSignal.timeout(15000)
+      });
+      if (httpRes.status === 401) {
+        res = { ok: false, error: "配对已失效，请重新配对" };
+      } else {
+        res = await httpRes.json().catch(() => ({ ok: false, error: `同步失败 (${httpRes.status})` }));
+      }
+    }
+
+    if (reqSeq !== syncReqSeq) return;
+    if (res?.ok) {
+      pendingAckInboxIds = [];
+      if (localEditSeq !== sentEditSeq) {
+        // User edited locally while sync was in-flight; keep local changes dirty and re-sync to merge
+        syncMeta.lastSyncAt = Date.now();
+        persistSyncMeta();
+        scheduleCloudSync(350);
+      } else if (res.state) {
+        applySyncedServerState(res.state, res.version);
+      } else {
+        syncMeta.dirty = false;
+        syncMeta.lastSyncAt = Date.now();
+        persistSyncMeta();
+      }
+      const newlyAcked = applyInboxMessages(res.inbox);
+      if (newlyAcked.length > 0) {
+        pendingAckInboxIds = newlyAcked;
+        scheduleCloudSync(400);
+      }
+      syncStatusText = `已同步（v${syncMeta.version}）`;
+      syncStatusKind = "ok";
+      if (showFeedback) {
+        haptic("success");
+        showToast("云同步完成", `v${syncMeta.version}`);
+      }
+    } else if (!res?.skipped) {
+      syncStatusText = res?.error || "同步失败";
+      syncStatusKind = "err";
+      if (showFeedback) {
+        haptic("warning");
+        showToast("云同步失败", syncStatusText);
+      }
+    }
+  } catch (err) {
+    syncStatusText = err?.message || "同步中断";
+    syncStatusKind = "err";
+    if (showFeedback) showToast("云同步失败", syncStatusText);
+  } finally {
+    isCloudSyncing = false;
+    if (currentView === "settings") renderSettings();
+    if (syncQueued) {
+      syncQueued = false;
+      scheduleCloudSync(250);
+    }
+  }
 }
 
 async function init() {
@@ -4632,10 +5094,14 @@ async function init() {
   const fetchScheduleJson = async () => {
     try {
       const localRes = await fetch("./data/schedule.local.json");
-      if (localRes.ok) return await localRes.json();
+      if (localRes.ok) {
+        isPrivateScheduleLoaded = true;
+        return await localRes.json();
+      }
     } catch {
       // Fall back to public example schedule
     }
+    isPrivateScheduleLoaded = false;
     const pubRes = await fetch("./data/schedule.json");
     return await pubRes.json();
   };
@@ -4674,6 +5140,20 @@ async function init() {
   attachNativeBridge();
   aiClient.initConfig();
   refreshChangshaWeather();
+
+  // Paired Web /navi.html same-origin SQLite sync (replaces legacy 15s polling)
+  if (!isNativeIOS() && (location.hostname === "127.0.0.1" || location.hostname === "localhost" || location.protocol === "https:") && location.pathname === "/navi.html") {
+    isWebCookieSyncActive = true;
+    syncWithCloud();
+    setInterval(() => {
+      if (document.visibilityState === "visible") syncWithCloud();
+    }, 3500);
+    return;
+  }
+
+  if (!isNativeIOS() && isCloudSyncEnabled()) {
+    syncWithCloud();
+  }
 
   const canUseSW = "serviceWorker" in navigator && (
     window.location.protocol === "https:" ||
