@@ -18,7 +18,7 @@ rsync -az --delete \
   "${SCRIPT_DIR}/icon.svg" \
   "${SCRIPT_DIR}/sw.js" \
   "${REMOTE_HOST}:${REMOTE_DIR}/"
-rsync -az --delete "${SCRIPT_DIR}/data/" "${REMOTE_HOST}:${REMOTE_DIR}/data/"
+rsync -az --delete --exclude='schedule.local.json' "${SCRIPT_DIR}/data/" "${REMOTE_HOST}:${REMOTE_DIR}/data/"
 
 echo "⚙️ Configuring systemd static server on port ${PORT}..."
 ssh "${REMOTE_HOST}" "cat << 'EOF' > ${REMOTE_DIR}/serve.py
