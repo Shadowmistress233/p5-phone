@@ -35,6 +35,10 @@ Every message is a JSON object `{ type: string, ... }`:
 | `ai.chat` | `{ requestId: string, systemPrompt: string, messages: [{ role: "user" \| "assistant", content: string }] }` | Calls active profile's OpenAI-compatible `/chat/completions` or Gemini `generateContent` via `URLSession`, parses `{ reply, proposals }` with plain-text fallback, and replies with `aiChatResult`. |
 | `ai.chat.stream` | Same fields as `ai.chat`. Use a unique `requestId` for each active stream. | Streams raw Markdown and optional `<proposals>` / `<memory>` tags via OpenAI-compatible or Gemini SSE. Sends batched `aiChatDelta` events followed by `aiChatResult`. |
 | `ai.chat.cancel` | `{ requestId: string }` | Stops the active stream for that ID. Unknown IDs are ignored. |
+| `sync.config.get` | `{}` | Replies with `syncConfig`: `{ configured, serverUrl, hasToken, lastSyncAt }` (never returns plaintext device token). |
+| `sync.pair` | `{ requestId: string, serverUrl: string, phoneKey: string }` | Calls `POST <serverUrl>/api/pair` via `URLSession` (zero CORS, redirects blocked), stores returned device Bearer token in iOS Keychain, and replies with `syncPairResult` + `syncConfig`. |
+| `sync.clear` | `{}` | Removes the stored sync server URL and Keychain device token, replies with `syncConfig`. |
+| `sync.run` | `{ requestId: string, clientVersion: number, dirty: boolean, state?: object, scheduleTemplate?: object, ackInboxIds?: [string] }` | Automatically attaches 7-day `EventKit` calendar events and current reminders (if authorized), calls `POST <serverUrl>/api/sync`, executes any queued `reminderCommands` via `RemindersService`, acks results, and replies with `syncResult`. |
 | `openUrl` | `{ url: string }` | Opens external URL via `UIApplication.shared.open`. |
 
 ## 3. Swift → JS Events (`window.__P5_NATIVE__.onNativeMessage(payload)`)
@@ -57,3 +61,7 @@ Every message is a JSON object `{ type: string, ... }`:
 | `aiChatDelta` | `{ requestId, delta: string, thinkingDelta: string }` | Appends the two chunks to the request's reply and thinking text. Either chunk can be empty. |
 | `aiChatResult` | `{ requestId, ok, reply?, proposals?, rawReply?, thinkingText?, model?, latencyMs?, cancelled?, error? }` | `ai.chat` success returns `reply` and `proposals`. Stream success returns the full `rawReply` and `thinkingText` strings, `model`, and `latencyMs` after the last delta. Cancellation returns `ok: false`, `cancelled: true`, and `error: "已停止生成"`. Other failures return `ok: false` and `error`. |
 | `action` | `{ action: "openMap" \| "addTask" \| "stepQuest" \| "openToday", ... }` | Executes Shortcut / URL / notification tap action immediately. |
+| `syncConfig` | `{ configured: boolean, serverUrl: string, hasToken: boolean, lastSyncAt: number }` | Updates Cloud Sync / MCP settings UI without exposing plaintext tokens. |
+| `syncPairResult` | `{ requestId: string, ok: boolean, serverUrl?: string, error?: string }` | Confirms pairing success or displays pairing error. |
+| `syncResult` | `{ requestId: string, ok: boolean, version?: number, mode?: string, state?: object, inbox?: [...], skipped?: boolean, error?: string }` | Applies merged server state, delivers any queued MCP SNS messages, and re-renders active view. |
+| `appForeground` | `{ dateKey: "YYYY-MM-DD" }` | Triggered when iOS `scenePhase` becomes `.active`; prompts frontend to refresh calendar/reminders and pull latest cloud sync changes. |
