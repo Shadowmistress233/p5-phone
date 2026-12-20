@@ -25,7 +25,7 @@ test("remote OAuth, SQLite restart persistence, iOS device pairing, and privileg
   const host = "navi.example.org";
   const origin = "https://" + host;
   const redirect = "https://chatgpt.com/connector_platform_oauth_redirect";
-  const remote = { origin, redirect, secret: key(), owner: key(), phone: key(), dbFile: dir + "/navi.db" };
+  const remote = { origin, redirect, secret: key(), owner: key(), phone: key(), agentToken: key(), dbFile: dir + "/navi.db" };
   let service;
 
   async function restart() {
@@ -159,6 +159,15 @@ test("remote OAuth, SQLite restart persistence, iOS device pairing, and privileg
   assert.equal((await mcpCall(deviceToken, "list_palaces", {})).status, 401);
   assert.equal((await send("/api/sync", JSON.stringify({ clientVersion: 0, dirty: false }), {
     authorization: "Bearer " + renewed.access_token,
+    "content-type": "application/json"
+  })).status, 401);
+
+  // Static agent MCP token accesses /mcp alongside ChatGPT OAuth without disturbing it,
+  // and cannot access /api/sync; invalid bearer tokens remain rejected with 401.
+  assert.equal((await mcpCall("invalid-" + key(), "list_palaces", {})).status, 401);
+  assert.equal((await mcpCall(remote.agentToken, "list_palaces", {})).status, 200);
+  assert.equal((await send("/api/sync", JSON.stringify({ clientVersion: 0, dirty: false }), {
+    authorization: "Bearer " + remote.agentToken,
     "content-type": "application/json"
   })).status, 401);
 

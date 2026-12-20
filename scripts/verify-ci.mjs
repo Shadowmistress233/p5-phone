@@ -30,7 +30,7 @@ function fail(msg) {
 }
 
 // 1. JS syntax check
-const jsFiles = ["app.js", "map-svg.js", "sns-ai.js", "native-bridge.js", "sw.js", "tools/navi-bridge/server.mjs"];
+const jsFiles = ["app.js", "map-svg.js", "sns-ai.js", "native-bridge.js", "sw.js", "tools/navi-bridge/server.mjs", "tools/navi-cli/p5-navi.mjs"];
 for (const file of jsFiles) {
   try {
     execFileSync(process.execPath, ["--check", path.join(ROOT, file)], { stdio: "pipe" });

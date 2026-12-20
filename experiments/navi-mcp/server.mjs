@@ -466,6 +466,7 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
     owner: env.NAVI_OWNER_KEY,
     phone: env.NAVI_PHONE_KEY,
     secret: env.NAVI_CLIENT_SECRET,
+    agentToken: env.NAVI_AGENT_MCP_TOKEN || undefined,
     file: env.NAVI_QUEUE_FILE,
     dbFile: env.NAVI_DB_FILE
   } : undefined;

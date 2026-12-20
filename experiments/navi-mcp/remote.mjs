@@ -16,8 +16,9 @@ const MAX_DEVICE_TOKENS = 4;
 const DEVICE_TTL_MS = 90 * 86400000;
 const WEB_SESSION_TTL_MS = 30 * 86400000;
 
-// Single owner, one registered ChatGPT client. Tokens & device pairings persist in SQLite.
-export function configureRemote(app, { origin, redirect, owner, phone, secret }, store) {
+// Single owner, one registered ChatGPT client, plus optional static agent Bearer token for /mcp.
+// Tokens & device pairings persist in SQLite.
+export function configureRemote(app, { origin, redirect, owner, phone, secret, agentToken }, store) {
   // Trust the single loopback TLS reverse proxy (Caddy/Nginx) for express-rate-limit inside mcpAuthRouter.
   app.set("trust proxy", 1);
   const issuer = new URL(origin);
@@ -26,9 +27,13 @@ export function configureRemote(app, { origin, redirect, owner, phone, secret },
       !/^https:\/\/chatgpt\.com\/connector(\/oauth\/[\w-]+|_platform_oauth_redirect)$/.test(redirect)) {
     throw Error("Expected HTTPS origin and exact ChatGPT OAuth callback URL");
   }
+  const hasAgentToken = typeof agentToken === "string" && agentToken.length > 0;
   if (![owner, phone, secret].every((s) => typeof s === "string" && s.length >= 32) ||
       new Set([owner, phone, secret]).size !== 3) {
     throw Error("Set three independent random secrets");
+  }
+  if (hasAgentToken && (agentToken.length < 32 || new Set([owner, phone, secret, agentToken]).size !== 4)) {
+    throw Error("NAVI_AGENT_MCP_TOKEN must be an independent random secret (32+ characters)");
   }
 
   const client = {
@@ -238,9 +243,13 @@ export function configureRemote(app, { origin, redirect, owner, phone, secret },
   };
 
   const authenticateMcp = (req, res, next) => {
+    const authHeader = req.get("authorization");
+    if (hasAgentToken && matches(authHeader, "Bearer " + agentToken)) {
+      return next();
+    }
     const { access } = loadOAuthTokens();
     if (access && Number(access.until) > Date.now() &&
-        matches(req.get("authorization"), "Bearer " + access.value)) {
+        matches(authHeader, "Bearer " + access.value)) {
       return next();
     }
     res.set("WWW-Authenticate", 'Bearer resource_metadata="' + origin +
