@@ -1119,9 +1119,12 @@ function normalizeThreadSummary(t) {
     projectId: typeof t?.projectId === "string" ? t.projectId : null,
     title: String(t?.title || "新对话"),
     status: String(t?.status || "idle"),
+    latestRunId: typeof t?.latestRunId === "string" ? t.latestRunId : null,
+    activeRunId: typeof t?.activeRunId === "string" ? t.activeRunId : null,
+    pendingRequestCount: Number(t?.pendingRequestCount || 0),
     providerInstanceId: typeof t?.providerInstanceId === "string" ? t.providerInstanceId : null,
     model: typeof t?.model === "string" ? t.model : null,
-    waitingForInput: Boolean(t?.waitingForInput),
+    waitingForInput: Boolean(t?.waitingForInput) || Number(t?.pendingRequestCount || 0) > 0,
     itemCount: Number(t?.itemCount || 0),
     createdAt: t?.createdAt || null,
     updatedAt: t?.updatedAt || null
@@ -1421,13 +1424,20 @@ async function waitForT3Run(threadId, runId, { signal, deadlineMs }) {
 }
 
 const projectIdCache = new Map();
+const threadProjectCache = new Map();
+const threadConfigCache = new Map();
 
 function rememberProjectIdFromThreads(projectPath, threads) {
   if (!projectPath || !Array.isArray(threads)) return;
+  let savedProjectId = false;
   for (const item of threads) {
-    if (item && typeof item.projectId === "string" && item.projectId.trim()) {
+    if (!item || typeof item !== "object") continue;
+    if (!savedProjectId && typeof item.projectId === "string" && item.projectId.trim()) {
       projectIdCache.set(projectPath, item.projectId.trim());
-      return;
+      savedProjectId = true;
+    }
+    if (typeof item.threadId === "string" && item.threadId.trim()) {
+      threadProjectCache.set(item.threadId.trim(), projectPath);
     }
   }
 }
@@ -1574,6 +1584,13 @@ async function runT3({
       logT3Diagnostic("start-invalid-json", startRes);
       throw new Error("t3 thread start returned invalid response");
     }
+    threadProjectCache.set(info.threadId, projectPath);
+    threadConfigCache.set(info.threadId, {
+      provider: usedProvider,
+      model: usedModel,
+      optionsKey: usedOptions.join(","),
+      lastSystemHash: systemHash
+    });
     if (isManagedSession) {
       updateT3State((state) => {
         state.sessions[stateSessionKey] = {
@@ -1813,6 +1830,217 @@ async function runT3({
   }
 
   throw new Error("t3 thread retry exhausted");
+}
+
+async function dispatchT3Async({
+  provider,
+  model,
+  messages,
+  sessionKey,
+  explicitThreadId,
+  forceNewThread,
+  projectPath = T3_PROJECT,
+  isNaviContact = true,
+  contactName = "P5 Navi",
+  signal
+}) {
+  const fixedId = isNaviContact ? T3_FIXED_THREAD_ID : "";
+  if (fixedId && explicitThreadId && explicitThreadId !== fixedId) {
+    throw makeHttpError("Requested thread id does not match configured fixed thread", 403);
+  }
+  if (explicitThreadId && threadProjectCache.get(explicitThreadId) !== projectPath) {
+    const check = await verifyThreadInProject(explicitThreadId, projectPath, { signal, timeoutMs: 15000 });
+    if (check.aborted) return { aborted: true, threadId: explicitThreadId, runId: null };
+    if (!check.ok) {
+      throw makeHttpError("Requested thread id does not belong to this contact project", 403);
+    }
+  }
+
+  const isManagedSession = !explicitThreadId && !fixedId;
+  const stateSessionKey = isNaviContact ? sessionKey : `${projectPath}::${sessionKey}`;
+  const explicitOptionsKey = T3_OPTIONS.join(",");
+
+  const startAsync = async () => {
+    const { prompt, systemHash } = buildT3Prompt(messages, { isNewThread: true, isNaviContact });
+    const title = isNaviContact && sessionKey === "default"
+      ? "P5 Navi"
+      : deriveNewThreadTitle(messages, contactName);
+    const runStart = (useProvider, useModel, useOptions) => execT3("start", [
+      "--title", title,
+      ...buildT3ModelFlags(useProvider, useModel, useOptions),
+      "--json",
+      projectPath,
+      "-"
+    ], { stdinText: prompt, signal, timeoutMs: 25000 });
+
+    let usedProvider = provider || null;
+    let usedModel = model || null;
+    let usedOptions = usedProvider && usedModel ? T3_OPTIONS : [];
+    let startRes = await runStart(usedProvider, usedModel, usedOptions);
+    if (
+      !startRes.aborted &&
+      !startRes.timedOut &&
+      startRes.code !== 0 &&
+      !usedProvider &&
+      !usedModel &&
+      isMissingDefaultModelError(startRes)
+    ) {
+      const fallback = getValidT3DefaultFallback();
+      if (fallback) {
+        usedProvider = fallback.provider;
+        usedModel = fallback.model;
+        usedOptions = T3_DEFAULT_OPTIONS;
+        startRes = await runStart(usedProvider, usedModel, usedOptions);
+      }
+    }
+    if (startRes.aborted) return { aborted: true, threadId: null, runId: null };
+    if (startRes.timedOut) throw makeTimeoutError("t3 thread start timed out");
+    if (startRes.code !== 0) {
+      logT3Diagnostic("async-start", startRes);
+      throw new Error(`t3 thread start failed (exit ${startRes.code ?? "unknown"})`);
+    }
+    const info = extractT3RunInfo(startRes.json);
+    if (!info.threadId) {
+      logT3Diagnostic("async-start-invalid-json", startRes);
+      throw new Error("t3 thread start returned invalid response");
+    }
+    threadProjectCache.set(info.threadId, projectPath);
+    threadConfigCache.set(info.threadId, {
+      provider: usedProvider,
+      model: usedModel,
+      optionsKey: usedOptions.join(","),
+      lastSystemHash: systemHash
+    });
+    if (isManagedSession) {
+      updateT3State((state) => {
+        state.sessions[stateSessionKey] = {
+          threadId: info.threadId,
+          project: projectPath,
+          provider: usedProvider,
+          model: usedModel,
+          optionsKey: usedOptions.join(","),
+          lastSystemHash: systemHash,
+          updatedAt: new Date().toISOString()
+        };
+      });
+    }
+    return { aborted: false, threadId: info.threadId, runId: info.runId || null };
+  };
+
+  let targetThreadId = "";
+  let cachedEntry = null;
+  if (explicitThreadId) {
+    targetThreadId = explicitThreadId;
+  } else if (fixedId) {
+    targetThreadId = fixedId;
+  } else {
+    const resolved = await withT3Lock(`session:${stateSessionKey}`, signal, async () => {
+      const current = loadT3State();
+      const entry = current.sessions[stateSessionKey] || null;
+      if (!forceNewThread && entry?.project === projectPath && entry?.threadId) {
+        return { threadId: entry.threadId, cached: entry, started: null };
+      }
+      const created = await startAsync();
+      return { threadId: created.threadId, cached: null, started: created };
+    });
+    if (resolved.started) return resolved.started;
+    targetThreadId = resolved.threadId;
+    cachedEntry = resolved.cached;
+  }
+
+  for (let attempt = 0; attempt < 2; attempt += 1) {
+    const outcome = await withT3Lock(`thread:${targetThreadId}`, signal, async () => {
+      const memCfg = threadConfigCache.get(targetThreadId) || null;
+      const latestCached = memCfg || (isManagedSession ? (loadT3State().sessions[stateSessionKey] || null) : null);
+      const needsConfigure = Boolean(
+        provider && model && (
+          !latestCached ||
+          latestCached.provider !== provider ||
+          latestCached.model !== model ||
+          (latestCached.optionsKey ?? "") !== explicitOptionsKey
+        )
+      );
+      if (needsConfigure) {
+        const cfgArgs = [...buildT3ModelFlags(provider, model, T3_OPTIONS), "--json", targetThreadId];
+        const cfgRes = await execT3("configure", cfgArgs, { signal, timeoutMs: 15000 });
+        if (cfgRes.aborted) return { done: { aborted: true, threadId: targetThreadId, runId: null } };
+        if (cfgRes.timedOut) throw makeTimeoutError("t3 thread configure timed out");
+        if (cfgRes.code !== 0) {
+          if (attempt === 0 && isManagedSession && isMissingThreadError(cfgRes)) {
+            return { retryMissing: targetThreadId };
+          }
+          logT3Diagnostic("async-configure", cfgRes);
+          throw new Error(`t3 thread configure failed (exit ${cfgRes.code ?? "unknown"})`);
+        }
+      }
+
+      const lastSystemHash = latestCached?.lastSystemHash || null;
+      const { prompt, systemHash } = buildT3Prompt(messages, { isNewThread: false, lastSystemHash, isNaviContact });
+      const sendRes = await execT3("send", ["--json", targetThreadId, "-"], {
+        stdinText: prompt,
+        signal,
+        timeoutMs: 25000
+      });
+      if (sendRes.aborted) return { done: { aborted: true, threadId: targetThreadId, runId: null } };
+      if (sendRes.timedOut) throw makeTimeoutError("t3 thread send timed out");
+      if (sendRes.code !== 0) {
+        if (attempt === 0 && isManagedSession && isMissingThreadError(sendRes)) {
+          return { retryMissing: targetThreadId };
+        }
+        logT3Diagnostic("async-send", sendRes);
+        throw new Error(`t3 thread send failed (exit ${sendRes.code ?? "unknown"})`);
+      }
+
+      const info = extractT3RunInfo(sendRes.json);
+      const resolvedId = info.threadId || targetThreadId;
+      const nextCfg = {
+        provider: provider || latestCached?.provider || cachedEntry?.provider || null,
+        model: model || latestCached?.model || cachedEntry?.model || null,
+        optionsKey: provider && model ? explicitOptionsKey : (latestCached?.optionsKey ?? ""),
+        lastSystemHash: systemHash ?? lastSystemHash ?? null
+      };
+      threadProjectCache.set(resolvedId, projectPath);
+      threadConfigCache.set(resolvedId, nextCfg);
+      if (isManagedSession) {
+        updateT3State((state) => {
+          const prev = state.sessions[stateSessionKey];
+          if (prev?.threadId && prev.threadId !== resolvedId) return false;
+          state.sessions[stateSessionKey] = {
+            threadId: resolvedId,
+            project: projectPath,
+            ...nextCfg,
+            updatedAt: new Date().toISOString()
+          };
+        });
+      }
+      return { done: { aborted: false, threadId: resolvedId, runId: info.runId || null } };
+    });
+
+    if (outcome.done) return outcome.done;
+    if (outcome.retryMissing) {
+      const recovered = await withT3Lock(`session:${stateSessionKey}`, signal, async () => {
+        const current = loadT3State();
+        const entry = current.sessions[stateSessionKey] || null;
+        if (entry?.project === projectPath && entry?.threadId && entry.threadId !== outcome.retryMissing) {
+          return { threadId: entry.threadId, cached: entry, started: null };
+        }
+        updateT3State((state) => {
+          if (state.sessions[stateSessionKey]?.threadId === outcome.retryMissing) {
+            delete state.sessions[stateSessionKey];
+            return true;
+          }
+          return false;
+        });
+        const created = await startAsync();
+        return { threadId: created.threadId, cached: null, started: created };
+      });
+      if (recovered.started) return recovered.started;
+      targetThreadId = recovered.threadId;
+      cachedEntry = recovered.cached;
+      continue;
+    }
+  }
+  throw new Error("t3 async dispatch retry exhausted");
 }
 
 function canWrite(res) {
@@ -2137,6 +2365,61 @@ const server = http.createServer(async (req, res) => {
           thread: data.thread ? normalizeThreadSummary(data.thread) : null,
           messages: Array.isArray(data.messages) ? data.messages : [],
           error: data.error ? redactDiagnostic(String(data.error)) : null
+        });
+        return;
+      }
+
+      // 4. Async Fire-and-Return Dispatch (zero HTTP wait timeout for long runs)
+      if (req.method === "POST" && t3Route === "/t3/send") {
+        const body = await readJsonBody(req);
+        const cid = body?.contactId ? validateSafeId(body.contactId, "contact id") : "";
+        const contact = getContactById(cid);
+        if (!contact) {
+          sendJson(404, { error: { message: "Contact not found" } });
+          return;
+        }
+        const explicitThreadId = body?.threadId ? validateSafeId(body.threadId, "t3 thread id") : "";
+        const rawModel = String(body?.model || contact.model || DEFAULT_MODEL).trim();
+        const parsed = parseBackendModel(rawModel);
+        if (parsed.backend !== "t3" || parsed.invalid) {
+          sendJson(400, { error: { message: "Invalid t3 model" } });
+          return;
+        }
+        const rawMessages = Array.isArray(body?.messages) ? body.messages : [];
+        if (rawMessages.length === 0) {
+          sendJson(400, { error: { message: "messages must be a non-empty array" } });
+          return;
+        }
+        const sysPrompt = typeof body?.systemPrompt === "string" ? body.systemPrompt.trim() : "";
+        const fullMessages = sysPrompt && rawMessages[0]?.role !== "system"
+          ? [{ role: "system", content: sysPrompt }, ...rawMessages]
+          : rawMessages;
+        const sessionKey = sanitizeSessionKey(body?.sessionId || getHeaderString(req, "x-navi-session"));
+        const forceNewThread = body?.newThread === true;
+
+        const t0 = Date.now();
+        console.log(`[navi-bridge] async t3/send contact=${contact.id} model=${parsed.displayModel} thread=${explicitThreadId || "auto"} messages=${fullMessages.length}`);
+        const dispatched = await dispatchT3Async({
+          provider: parsed.provider,
+          model: parsed.model,
+          messages: fullMessages,
+          sessionKey,
+          explicitThreadId,
+          forceNewThread,
+          projectPath: contact.projectPath,
+          isNaviContact: contact.isNavi,
+          contactName: contact.name,
+          signal: ac.signal
+        });
+        if (dispatched.aborted) return;
+        console.log(`[navi-bridge] async queued ${Date.now() - t0}ms thread=${dispatched.threadId} run=${dispatched.runId || "none"}`);
+        sendJson(200, {
+          ok: true,
+          contactId: contact.id,
+          threadId: dispatched.threadId,
+          runId: dispatched.runId,
+          status: "running",
+          model: parsed.displayModel
         });
         return;
       }

@@ -43,7 +43,8 @@ node tools/navi-bridge/server.mjs
 - **通讯录与线程同步接口**（均需 Bearer 鉴权）：
   - `GET / POST / PATCH / DELETE /v1/t3/contacts`：多项目好友管理（内置置顶 `futaba` 不可删除，新增自动执行 `t3 project add`）
   - `GET /v1/t3/fs?path=...` & `POST /v1/t3/fs/mkdir`：白名单目录浏览与新建文件夹（校验 `realpath` 防逃逸）
-  - `GET /v1/t3/threads?contactId=...` & `GET /v1/t3/threads/:threadId?contactId=...&messages=50`：拉取并校验归属对应项目的真实 T3 线程与消息
+  - `GET /v1/t3/threads?contactId=...` & `GET /v1/t3/threads/:threadId?contactId=...&messages=50`：拉取并校验归属对应项目的真实 T3 线程与消息（含 `latestRunId`/`activeRunId`/`pendingRequestCount`）
+  - `POST /v1/t3/send`：异步派发消息（调用不带 `--wait` 的 `t3 thread start/send`，约 200~400ms 立即返回 `{ threadId, runId, status: "running" }`，彻底规避长任务 HTTP 超时与 iOS 锁屏断连）
 - **可选请求头**（或同名请求体字段）：
   - `X-T3-Contact-Id`（`t3_contact_id`）：指定好友 ID（切换项目目录与是否启用 Navi 精简模式）
   - `X-T3-Thread-Id`（`t3_thread_id`）：显式指定已有线程 ID（必须属于对应好友项目，否则返回 `403`）
