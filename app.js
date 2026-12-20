@@ -309,13 +309,19 @@ function getActiveSnsThread() {
   return th;
 }
 
-function persistActiveSnsThread() {
-  const th = getActiveSnsThread();
+function persistSnsThread(th) {
+  if (!th) return;
   th.title = deriveThreadTitle(th.messages);
   th.updatedAt = Date.now();
   if (!th.dateKey) th.dateKey = getBeijingNow().dateKey;
-  snsThreadStore.threads = [th, ...snsThreadStore.threads.filter((t) => t.id !== th.id)];
+  if (snsThreadStore.threads.some((t) => t.id === th.id)) {
+    snsThreadStore.threads = [th, ...snsThreadStore.threads.filter((t) => t.id !== th.id)];
+  }
   saveSnsThreads(snsThreadStore);
+}
+
+function persistActiveSnsThread() {
+  persistSnsThread(getActiveSnsThread());
 }
 
 /* ==========================================================================
@@ -2982,6 +2988,9 @@ function startNewSnsThread() {
 }
 
 function deleteSnsThread(threadId) {
+  if (isSnsBusy && snsStreamState?.threadId === threadId) {
+    stopSnsStreaming();
+  }
   snsThreadStore.threads = snsThreadStore.threads.filter((t) => t.id !== threadId);
   if (snsThreadStore.threads.length === 0) {
     const fresh = createEmptyThread(getBeijingNow().dateKey);
@@ -3613,9 +3622,11 @@ function buildAiTurnElement({ lines, time, isError, isThinking, showAvatar = tru
 }
 
 function updateLiveStreamDom() {
+  const activeThread = getActiveSnsThread();
+  if (!snsStreamState || snsStreamState.threadId !== activeThread.id) return;
   const list = document.getElementById("sns-messages");
   const liveTurn = list?.querySelector('[data-live-turn="1"]');
-  if (!liveTurn || !snsStreamState) return;
+  if (!liveTurn) return;
   const bubble = liveTurn.querySelector(".sns-bubble-ai");
   if (!bubble) return;
 
@@ -3758,8 +3769,8 @@ function renderSns(scrollToBottom = false) {
     }
   }
 
-  if (isSnsBusy) {
-    const elapsed = snsStreamState ? ((Date.now() - snsStreamState.startedAt) / 1000).toFixed(1) : "0.0";
+  if (isSnsBusy && snsStreamState?.threadId === activeThread.id) {
+    const elapsed = ((Date.now() - snsStreamState.startedAt) / 1000).toFixed(1);
     const liveTurn = buildAiTurnElement({
       lines: [elapsed],
       isThinking: true,
@@ -3847,6 +3858,7 @@ async function sendSnsMessage(rawText, options = {}) {
 
   isSnsBusy = true;
   snsStreamState = {
+    threadId: activeThread.id,
     rawContent: "",
     thinkingText: "",
     startedAt: Date.now(),
@@ -3894,6 +3906,11 @@ async function sendSnsMessage(rawText, options = {}) {
   isSnsBusy = false;
 
   const replyTime = formatBeijingHHMM(getBeijingNow());
+  const stillExists = snsThreadStore.threads.some((t) => t.id === activeThread.id);
+  if (!stillExists) {
+    renderSns(false);
+    return;
+  }
   if (res.ok) {
     let appliedMemEvents = [];
     if (Array.isArray(res.memoryOps) && res.memoryOps.length > 0) {
@@ -3916,7 +3933,7 @@ async function sendSnsMessage(rawText, options = {}) {
     });
     activeThread.digest = deriveThreadDigest(activeThread);
     haptic("medium");
-  } else if (res.cancelled && partialBeforeStop) {
+  } else if ((res.cancelled || res.timedOut) && partialBeforeStop) {
     activeThread.messages.push({
       id: `a-${Date.now().toString(36)}`,
       role: "assistant",
@@ -3938,11 +3955,12 @@ async function sendSnsMessage(rawText, options = {}) {
     });
     haptic("warning");
   }
-  persistActiveSnsThread();
-  renderSns(true);
+  persistSnsThread(activeThread);
+  renderSns(snsThreadStore.activeThreadId === activeThread.id);
 }
 
 function triggerNaviPhaseReview(focusTitle = "") {
+  if (isSnsBusy) return;
   closeSnsOverlays();
   const current = getActiveSnsThread();
   if ((current.messages || []).length > 0) {

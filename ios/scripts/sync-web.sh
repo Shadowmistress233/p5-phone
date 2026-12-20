@@ -33,7 +33,11 @@ rsync -rt --delete --delete-excluded \
 preset_src="$repo_root/ios/navi-preset.local.json"
 preset_dst="$TARGET_BUILD_DIR/$UNLOCALIZED_RESOURCES_FOLDER_PATH/navi-preset.local.json"
 if [ -f "$preset_src" ]; then
+    if [ "${CONFIGURATION:-}" = "Release" ]; then
+        echo "warning: bundling gitignored navi-preset.local.json into Release build" >&2
+    fi
     cp -f "$preset_src" "$preset_dst"
+    chmod 600 "$preset_dst"
 else
     rm -f "$preset_dst"
 fi

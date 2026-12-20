@@ -69,7 +69,7 @@ export function loadSnsThreads(todayDateKey = "") {
       const legacyMsgs = JSON.parse(legacyRaw);
       if (Array.isArray(legacyMsgs) && legacyMsgs.length > 0) {
         const migrated = {
-          id: "th-migrated",
+          id: `th-migrated-${Date.now().toString(36)}`,
           title: deriveThreadTitle(legacyMsgs),
           dateKey: todayDateKey || "",
           updatedAt: Date.now(),
@@ -620,6 +620,11 @@ function normalizeSessionId(value) {
   return String(value || "").trim().replace(/[^A-Za-z0-9._:-]/g, "_").slice(0, 64);
 }
 
+function isT3Model(model) {
+  const m = String(model || "").trim();
+  return m === "t3" || m.startsWith("t3/");
+}
+
 async function callWebAI({ profileId, systemPrompt, messages, maxTokens, sessionId }) {
   const store = loadWebRawStore();
   const cfg = getWebProfileById(store, profileId);
@@ -695,7 +700,7 @@ async function callWebAI({ profileId, systemPrompt, messages, maxTokens, session
       headers: {
         "Content-Type": "application/json",
         Authorization: `Bearer ${cfg.apiKey}`,
-        ...(cleanSession ? { "X-Navi-Session": cleanSession } : {})
+        ...(cleanSession && isT3Model(cfg.model) ? { "X-Navi-Session": cleanSession } : {})
       },
       body: JSON.stringify(body),
       signal: controller.signal
@@ -810,7 +815,7 @@ async function callWebAIStream({ profileId, systemPrompt, messages, sessionId, s
         headers: {
           "Content-Type": "application/json",
           Authorization: `Bearer ${cfg.apiKey}`,
-          ...(cleanSession ? { "X-Navi-Session": cleanSession } : {})
+          ...(cleanSession && isT3Model(cfg.model) ? { "X-Navi-Session": cleanSession } : {})
         },
         body: JSON.stringify({
           model: cfg.model,
@@ -854,6 +859,7 @@ async function callWebAIStream({ profileId, systemPrompt, messages, sessionId, s
     const reader = res.body.getReader();
     const decoder = new TextDecoder("utf-8");
     let buffer = "";
+    let streamError = null;
 
     const handleSseData = (payloadStr) => {
       if (!payloadStr || payloadStr === "[DONE]") return;
@@ -861,6 +867,10 @@ async function callWebAIStream({ profileId, systemPrompt, messages, sessionId, s
       try {
         json = JSON.parse(payloadStr);
       } catch {
+        return;
+      }
+      if (json?.error) {
+        streamError = String(json.error?.message || json.error || "服务异常");
         return;
       }
       if (cfg.provider === "gemini") {
@@ -892,11 +902,19 @@ async function callWebAIStream({ profileId, systemPrompt, messages, sessionId, s
         if (!trimmed || trimmed.startsWith(":")) continue;
         if (trimmed.startsWith("data:")) {
           handleSseData(trimmed.slice(5).trim());
+          if (streamError) break;
         }
       }
+      if (streamError) {
+        try { await reader.cancel(); } catch {}
+        break;
+      }
     }
-    if (buffer.trim().startsWith("data:")) {
+    if (!streamError && buffer.trim().startsWith("data:")) {
       handleSseData(buffer.trim().slice(5).trim());
+    }
+    if (streamError) {
+      return { ok: false, error: streamError };
     }
 
     return {
@@ -908,7 +926,13 @@ async function callWebAIStream({ profileId, systemPrompt, messages, sessionId, s
     };
   } catch (err) {
     if (err?.name === "AbortError") {
-      return { ok: false, cancelled: Boolean(signal?.aborted), error: signal?.aborted ? "已停止生成" : "请求超时，稍后再试。" };
+      const userCancelled = Boolean(signal?.aborted);
+      return {
+        ok: false,
+        cancelled: userCancelled,
+        timedOut: !userCancelled,
+        error: userCancelled ? "已停止生成" : "请求超时，稍后再试。"
+      };
     }
     return { ok: false, error: friendlyWebFetchError(err) };
   } finally {
@@ -1115,15 +1139,19 @@ export function createAIClient({ onStoreUpdate }) {
     saveProfile(configInput) {
       if (isNativeIOS()) {
         return new Promise((resolve) => {
-          saveResolvers.push(resolve);
-          saveNativeAIConfig(configInput);
-          setTimeout(() => {
-            const idx = saveResolvers.indexOf(resolve);
+          const timer = setTimeout(() => {
+            const idx = saveResolvers.indexOf(wrapped);
             if (idx !== -1) {
               saveResolvers.splice(idx, 1);
               resolve({ ok: false, error: "原生配置保存超时" });
             }
           }, 5000);
+          const wrapped = (val) => {
+            clearTimeout(timer);
+            resolve(val);
+          };
+          saveResolvers.push(wrapped);
+          saveNativeAIConfig(configInput);
         });
       }
       const res = saveWebProfile(configInput);
@@ -1144,15 +1172,19 @@ export function createAIClient({ onStoreUpdate }) {
     deleteProfile(id) {
       if (isNativeIOS()) {
         return new Promise((resolve) => {
-          saveResolvers.push(resolve);
-          deleteNativeAIProfile(id);
-          setTimeout(() => {
-            const idx = saveResolvers.indexOf(resolve);
+          const timer = setTimeout(() => {
+            const idx = saveResolvers.indexOf(wrapped);
             if (idx !== -1) {
               saveResolvers.splice(idx, 1);
               resolve({ ok: false, error: "删除超时" });
             }
           }, 5000);
+          const wrapped = (val) => {
+            clearTimeout(timer);
+            resolve(val);
+          };
+          saveResolvers.push(wrapped);
+          deleteNativeAIProfile(id);
         });
       }
       const res = deleteWebProfile(id);
@@ -1165,14 +1197,17 @@ export function createAIClient({ onStoreUpdate }) {
       const requestId = `m-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`;
       if (isNativeIOS()) {
         return new Promise((resolve) => {
-          pendingModels.set(requestId, resolve);
-          fetchNativeAIModels(requestId, profileId);
-          setTimeout(() => {
+          const timer = setTimeout(() => {
             if (pendingModels.has(requestId)) {
               pendingModels.delete(requestId);
-              resolve({ requestId, ok: false, models: [], error: "拉取模型超时（30秒）" });
+              resolve({ requestId, ok: false, models: [], error: "拉取模型超时（45秒）" });
             }
-          }, 32000);
+          }, 47000);
+          pendingModels.set(requestId, (payload) => {
+            clearTimeout(timer);
+            resolve(payload);
+          });
+          fetchNativeAIModels(requestId, profileId);
         });
       }
       const res = await fetchWebModels(profileId);
@@ -1184,21 +1219,25 @@ export function createAIClient({ onStoreUpdate }) {
       const requestId = `t-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`;
       if (isNativeIOS()) {
         return new Promise((resolve) => {
-          pendingTests.set(requestId, resolve);
-          testNativeAIConnection(requestId, profileId);
-          setTimeout(() => {
+          const timer = setTimeout(() => {
             if (pendingTests.has(requestId)) {
               pendingTests.delete(requestId);
               resolve({ ok: false, error: "测试连接超时（120秒）" });
             }
           }, 125000);
+          pendingTests.set(requestId, (payload) => {
+            clearTimeout(timer);
+            resolve(payload);
+          });
+          testNativeAIConnection(requestId, profileId);
         });
       }
       const res = await callWebAI({
         profileId,
         systemPrompt: "Reply with OK only.",
         messages: [{ role: "user", content: "OK?" }],
-        maxTokens: 10
+        maxTokens: 10,
+        sessionId: "p5-conn-test"
       });
       if (!res.ok) return { requestId, ok: false, error: res.error };
       return { requestId, ok: true, latencyMs: res.latencyMs, model: res.model };
@@ -1209,10 +1248,19 @@ export function createAIClient({ onStoreUpdate }) {
       const cleanSession = normalizeSessionId(sessionId);
       if (isNativeIOS()) {
         const promise = new Promise((resolve) => {
+          const timer = setTimeout(() => {
+            if (pendingChats.has(requestId)) {
+              pendingChats.delete(requestId);
+              pendingStreamDeltas.delete(requestId);
+              cancelNativeAIChat(requestId);
+              resolve({ ok: false, timedOut: true, error: "回复超时（120秒），请稍后再试。" });
+            }
+          }, 130000);
           if (typeof onDelta === "function") {
             pendingStreamDeltas.set(requestId, onDelta);
           }
           pendingChats.set(requestId, (payload) => {
+            clearTimeout(timer);
             pendingStreamDeltas.delete(requestId);
             if (!payload?.ok) {
               resolve({
@@ -1239,14 +1287,6 @@ export function createAIClient({ onStoreUpdate }) {
             messages,
             ...(cleanSession ? { sessionId: cleanSession } : {})
           });
-          setTimeout(() => {
-            if (pendingChats.has(requestId)) {
-              pendingChats.delete(requestId);
-              pendingStreamDeltas.delete(requestId);
-              cancelNativeAIChat(requestId);
-              resolve({ ok: false, error: "回复超时（120秒），请稍后再试。" });
-            }
-          }, 130000);
         });
         return {
           promise,
@@ -1264,7 +1304,14 @@ export function createAIClient({ onStoreUpdate }) {
         signal: controller.signal,
         onDelta
       }).then((res) => {
-        if (!res.ok) return { ok: false, cancelled: Boolean(res.cancelled), error: res.error };
+        if (!res.ok) {
+          return {
+            ok: false,
+            cancelled: Boolean(res.cancelled),
+            timedOut: Boolean(res.timedOut),
+            error: res.error
+          };
+        }
         const parsed = parseStructuredAssistantText(res.rawReply);
         return {
           ok: true,
@@ -1287,7 +1334,14 @@ export function createAIClient({ onStoreUpdate }) {
       const cleanSession = normalizeSessionId(sessionId);
       if (isNativeIOS()) {
         return new Promise((resolve) => {
+          const timer = setTimeout(() => {
+            if (pendingChats.has(requestId)) {
+              pendingChats.delete(requestId);
+              resolve({ ok: false, error: "请求超时，稍后再试。" });
+            }
+          }, 125000);
           pendingChats.set(requestId, (payload) => {
+            clearTimeout(timer);
             if (!payload?.ok) {
               resolve({ ok: false, error: payload?.error || "Navi 暂时没回信" });
               return;
@@ -1304,12 +1358,6 @@ export function createAIClient({ onStoreUpdate }) {
             messages,
             ...(cleanSession ? { sessionId: cleanSession } : {})
           });
-          setTimeout(() => {
-            if (pendingChats.has(requestId)) {
-              pendingChats.delete(requestId);
-              resolve({ ok: false, error: "请求超时，稍后再试。" });
-            }
-          }, 125000);
         });
       }
 

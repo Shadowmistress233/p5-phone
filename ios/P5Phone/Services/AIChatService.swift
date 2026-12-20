@@ -165,26 +165,38 @@ final class AIChatService {
             cachedModels: Array(cachedModels.prefix(300))
         )
 
-        var store = existing
-        let isOnlyBlankDefault =
-            store.profiles.count == 1 &&
-            store.profiles[0].id == Profile.empty.id &&
-            store.profiles[0].baseUrl.isEmpty &&
-            store.profiles[0].model.isEmpty &&
-            ((try? readApiKey(profileId: Profile.empty.id)) ?? "").isEmpty
-
-        if isOnlyBlankDefault {
-            store.profiles = [next]
-        } else if let idx = store.profiles.firstIndex(where: { $0.id == id }) {
-            store.profiles[idx] = next
-        } else {
-            store.profiles.append(next)
-        }
-        if preset.activate != false || isOnlyBlankDefault {
-            store.activeProfileId = id
-        }
-
         do {
+            var store = existing
+            let isOnlyBlankDefault: Bool
+            if store.profiles.count == 1 &&
+                store.profiles[0].id == Profile.empty.id &&
+                store.profiles[0].baseUrl.isEmpty &&
+                store.profiles[0].model.isEmpty {
+                let existingKey = try readApiKey(profileId: Profile.empty.id) ?? ""
+                isOnlyBlankDefault = existingKey.isEmpty
+            } else {
+                isOnlyBlankDefault = false
+            }
+
+            if isOnlyBlankDefault {
+                store.profiles = [next]
+            } else if let idx = store.profiles.firstIndex(where: { $0.id == id }) {
+                let merged = uniqueModels(next.cachedModels + store.profiles[idx].cachedModels)
+                store.profiles[idx] = Profile(
+                    id: next.id,
+                    name: next.name,
+                    provider: next.provider,
+                    baseUrl: next.baseUrl,
+                    model: next.model.isEmpty ? store.profiles[idx].model : next.model,
+                    cachedModels: Array(merged.prefix(300))
+                )
+            } else {
+                store.profiles.append(next)
+            }
+            if preset.activate != false || isOnlyBlankDefault {
+                store.activeProfileId = id
+            }
+
             let encoded = try JSONEncoder().encode(store)
             if let key = nonEmpty(preset.apiKey) {
                 try writeApiKey(key, profileId: id)
@@ -351,7 +363,10 @@ final class AIChatService {
             try requireModel(profile)
             key = try requiredApiKey(profileId: profile.id)
             model = redact(profile.model, key: key)
-            _ = try await completion(profile, key: key, systemPrompt: "Reply with OK.", messages: messages, test: true)
+            _ = try await completion(
+                profile, key: key, systemPrompt: "Reply with OK.", messages: messages,
+                test: true, sessionId: "p5-conn-test"
+            )
         } catch {
             failure = redact(error.localizedDescription, key: key)
         }
@@ -674,7 +689,9 @@ final class AIChatService {
 
         if stream { request.setValue("text/event-stream, application/json", forHTTPHeaderField: "Accept") }
         authorize(&request, provider: config.provider, key: key)
-        if config.provider == .openai, let session = sanitizedSessionId(sessionId) {
+        if config.provider == .openai,
+           config.model == "t3" || config.model.hasPrefix("t3/"),
+           let session = sanitizedSessionId(sessionId) {
             request.setValue(session, forHTTPHeaderField: "X-Navi-Session")
         }
 
