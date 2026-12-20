@@ -118,7 +118,7 @@ ${DEFAULT_MODEL_PLIST}
   <key>KeepAlive</key>
   <true/>
   <key>ProcessType</key>
-  <string>Background</string>
+  <string>Interactive</string>
   <key>StandardOutPath</key>
   <string>$(xml_escape "${OUT_LOG}")</string>
   <key>StandardErrorPath</key>

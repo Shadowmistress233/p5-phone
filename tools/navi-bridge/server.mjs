@@ -1420,6 +1420,18 @@ async function waitForT3Run(threadId, runId, { signal, deadlineMs }) {
   }
 }
 
+const projectIdCache = new Map();
+
+function rememberProjectIdFromThreads(projectPath, threads) {
+  if (!projectPath || !Array.isArray(threads)) return;
+  for (const item of threads) {
+    if (item && typeof item.projectId === "string" && item.projectId.trim()) {
+      projectIdCache.set(projectPath, item.projectId.trim());
+      return;
+    }
+  }
+}
+
 async function verifyThreadInProject(threadId, projectPath = T3_PROJECT, { signal, timeoutMs = 15000 } = {}) {
   const listRes = await execT3("list", ["--project", projectPath, "--json"], { signal, timeoutMs });
   if (listRes.aborted) return { aborted: true, ok: false };
@@ -1430,6 +1442,7 @@ async function verifyThreadInProject(threadId, projectPath = T3_PROJECT, { signa
     logT3Diagnostic("list-verify", listRes);
     throw new Error("t3 project membership check failed");
   }
+  rememberProjectIdFromThreads(projectPath, listRes.json);
   return {
     aborted: false,
     ok: listRes.json.some((item) => item && item.threadId === threadId)
@@ -2048,6 +2061,7 @@ const server = http.createServer(async (req, res) => {
           logT3Diagnostic("threads-list", listRes);
           throw new Error("t3 thread list failed");
         }
+        rememberProjectIdFromThreads(contact.projectPath, listRes.json);
         sendJson(200, {
           contactId: contact.id,
           projectPath: contact.projectPath,
@@ -2073,20 +2087,45 @@ const server = http.createServer(async (req, res) => {
           return;
         }
         const limit = Math.min(100, Math.max(1, Number(url.searchParams.get("messages") || 50) || 50));
-        const check = await verifyThreadInProject(threadId, contact.projectPath, {
-          signal: ac.signal,
-          timeoutMs: 15000
-        });
-        if (check.aborted) return;
-        if (!check.ok) {
+        const cachedProjectId = projectIdCache.get(contact.projectPath) || null;
+        let showRes;
+        let verified = false;
+
+        if (cachedProjectId) {
+          showRes = await execT3("show", ["--messages", String(limit), "--json", threadId], {
+            signal: ac.signal,
+            timeoutMs: 15000
+          });
+          if (showRes.aborted) return;
+          if (showRes.timedOut) throw makeTimeoutError("t3 thread show timed out");
+          if (showRes.code !== 0 || !showRes.json || typeof showRes.json !== "object") {
+            logT3Diagnostic("threads-show", showRes);
+            throw new Error("t3 thread show failed");
+          }
+          if (showRes.json?.thread?.projectId === cachedProjectId) {
+            verified = true;
+          } else {
+            const check = await verifyThreadInProject(threadId, contact.projectPath, {
+              signal: ac.signal,
+              timeoutMs: 15000
+            });
+            if (check.aborted) return;
+            verified = check.ok;
+          }
+        } else {
+          const [check, fetched] = await Promise.all([
+            verifyThreadInProject(threadId, contact.projectPath, { signal: ac.signal, timeoutMs: 15000 }),
+            execT3("show", ["--messages", String(limit), "--json", threadId], { signal: ac.signal, timeoutMs: 15000 })
+          ]);
+          if (check.aborted || fetched.aborted) return;
+          verified = check.ok;
+          showRes = fetched;
+        }
+
+        if (!verified) {
           sendJson(403, { error: { message: "Requested thread id does not belong to this contact project" } });
           return;
         }
-        const showRes = await execT3("show", ["--messages", String(limit), "--json", threadId], {
-          signal: ac.signal,
-          timeoutMs: 15000
-        });
-        if (showRes.aborted) return;
         if (showRes.timedOut) throw makeTimeoutError("t3 thread show timed out");
         if (showRes.code !== 0 || !showRes.json || typeof showRes.json !== "object") {
           logT3Diagnostic("threads-show", showRes);

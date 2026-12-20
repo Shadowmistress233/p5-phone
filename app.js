@@ -268,6 +268,7 @@ let snsRemoteThreadsByContact = {};
 let snsRemoteThreadsLoadingByContact = {};
 let snsRemoteThreadsSeqByContact = {};
 let snsOpenRemoteSeq = 0;
+let snsSyncingThreadId = null;
 let snsBrowserSeq = 0;
 let snsContactsLoadedFromBridge = false;
 let snsContactModalMode = null; // null | "add" | "edit"
@@ -2958,8 +2959,12 @@ function openSnsSidebar(forceState) {
   snsContactModalMode = null;
   isSnsSidebarOpen = typeof forceState === "boolean" ? forceState : !isSnsSidebarOpen;
   if (isSnsSidebarOpen) {
+    const initialContactId = activeContactId;
+    refreshRemoteThreadsForContact(initialContactId);
     syncSnsContactsFromBridge().then(() => {
-      if (isSnsSidebarOpen) refreshRemoteThreadsForContact(activeContactId);
+      if (isSnsSidebarOpen && activeContactId !== initialContactId) {
+        refreshRemoteThreadsForContact(activeContactId);
+      }
     });
   }
   renderSns();
@@ -3074,16 +3079,10 @@ async function refreshRemoteThreadsForContact(contactId) {
 
 async function openRemoteT3Thread(contact, remoteThread) {
   const seq = ++snsOpenRemoteSeq;
-  const res = await aiClient.getT3Thread(contact.id, remoteThread.threadId, 50);
-  if (seq !== snsOpenRemoteSeq) return;
-  if (!res?.ok) {
-    showToast(res?.error || "拉取线程失败");
-    return;
-  }
-  const bubbles = convertRemoteMessagesToBubbles(res.data?.messages || [], Boolean(contact.isNavi));
   const dateKey = remoteThread.updatedAt
     ? String(remoteThread.updatedAt).slice(0, 10)
     : getBeijingNow().dateKey;
+  const updatedTs = remoteThread.updatedAt ? Date.parse(remoteThread.updatedAt) || Date.now() : Date.now();
   let existing = snsThreadStore.threads.find(
     (t) => t.t3ThreadId === remoteThread.threadId && (t.contactId || "futaba") === contact.id
   );
@@ -3094,25 +3093,48 @@ async function openRemoteT3Thread(contact, remoteThread) {
       t3ThreadId: remoteThread.threadId,
       title: remoteThread.title || "T3 对话",
       dateKey,
-      updatedAt: remoteThread.updatedAt ? Date.parse(remoteThread.updatedAt) || Date.now() : Date.now(),
-      messages: bubbles
+      updatedAt: updatedTs,
+      messages: []
     };
     snsThreadStore.threads.unshift(existing);
   } else {
     existing.title = remoteThread.title || existing.title;
     existing.dateKey = dateKey;
-    existing.updatedAt = remoteThread.updatedAt ? Date.parse(remoteThread.updatedAt) || Date.now() : Date.now();
-    if (bubbles.length > 0 || !(existing.messages?.length)) {
-      existing.messages = bubbles;
-    }
+    existing.updatedAt = updatedTs;
   }
+
+  // Instant optimistic switch: close drawer and show cached messages or a crisp loading indicator immediately.
   activeContactId = contact.id;
   snsThreadStore.activeThreadId = existing.id;
+  snsSyncingThreadId = remoteThread.threadId;
   saveSnsContactsCache();
   saveSnsThreads(snsThreadStore);
   closeSnsOverlays();
   haptic("selection");
   renderSns(true);
+
+  const res = await aiClient.getT3Thread(contact.id, remoteThread.threadId, 35);
+  if (snsSyncingThreadId === remoteThread.threadId) {
+    snsSyncingThreadId = null;
+  }
+  if (seq !== snsOpenRemoteSeq) {
+    if (snsThreadStore.activeThreadId === existing.id) renderSns(false);
+    return;
+  }
+  if (!res?.ok) {
+    showToast(res?.error || "拉取线程失败");
+    renderSns(false);
+    return;
+  }
+  const bubbles = convertRemoteMessagesToBubbles(res.data?.messages || [], Boolean(contact.isNavi));
+  if (bubbles.length > 0 || !(existing.messages?.length)) {
+    existing.messages = bubbles;
+  }
+  if (res.data?.thread?.title) {
+    existing.title = res.data.thread.title;
+  }
+  saveSnsThreads(snsThreadStore);
+  renderSns(snsThreadStore.activeThreadId === existing.id);
 }
 
 function selectSnsContact(contactId, { openChatsTab = true } = {}) {
@@ -4329,39 +4351,48 @@ function renderSns(scrollToBottom = false) {
   list.innerHTML = "";
 
   if (messages.length === 0) {
-    const lines = activeContact.isNavi
-      ? getNaviGreetingLines(snapshot)
-      : [
-        `${activeContact.name} · ${shortProjectLabel(activeContact.projectPath) || activeContact.subtitle || "项目"}`,
-        `模型：${activeContact.model || "t3/default"}`
-      ];
-    const extraChips = [];
-    if (!activeProfile?.hasApiKey) {
-      lines.push("还没联网，去设置里填一下接口就能聊。");
-      extraChips.push(
-        {
-          label: "去配接口 ›",
-          onClick: () => openSettingsView("sns", "api-list")
-        },
-        ...(activeContact.isNavi ? [{
-          label: "先看个参考排法",
-          attr: "data-sns-run-demo",
-          onClick: () => runSnsDemo("今天下午和晚上怎么排？我想把学习和打游戏都顾上。")
-        }] : [])
-      );
-    } else if (!activeProfile?.model && !activeContact.model) {
-      lines.push("Key 存好了，去设置里点一下检测模型就能开始。");
-      extraChips.push({
-        label: "去选模型 ›",
-        onClick: () => openSettingsView("sns", "api-edit")
-      });
+    if (snsSyncingThreadId && activeThread.t3ThreadId === snsSyncingThreadId) {
+      list.appendChild(buildAiTurnElement({
+        lines: ["同步对话中…"],
+        time: snapshot.timeHHMM,
+        isThinking: true,
+        showAvatar: true
+      }));
+    } else {
+      const lines = activeContact.isNavi
+        ? getNaviGreetingLines(snapshot)
+        : [
+          `${activeContact.name} · ${shortProjectLabel(activeContact.projectPath) || activeContact.subtitle || "项目"}`,
+          `模型：${activeContact.model || "t3/default"}`
+        ];
+      const extraChips = [];
+      if (!activeProfile?.hasApiKey) {
+        lines.push("还没联网，去设置里填一下接口就能聊。");
+        extraChips.push(
+          {
+            label: "去配接口 ›",
+            onClick: () => openSettingsView("sns", "api-list")
+          },
+          ...(activeContact.isNavi ? [{
+            label: "先看个参考排法",
+            attr: "data-sns-run-demo",
+            onClick: () => runSnsDemo("今天下午和晚上怎么排？我想把学习和打游戏都顾上。")
+          }] : [])
+        );
+      } else if (!activeProfile?.model && !activeContact.model) {
+        lines.push("Key 存好了，去设置里点一下检测模型就能开始。");
+        extraChips.push({
+          label: "去选模型 ›",
+          onClick: () => openSettingsView("sns", "api-edit")
+        });
+      }
+      list.appendChild(buildAiTurnElement({
+        lines,
+        time: snapshot.timeHHMM,
+        showAvatar: true,
+        extraChips
+      }));
     }
-    list.appendChild(buildAiTurnElement({
-      lines,
-      time: snapshot.timeHHMM,
-      showAvatar: true,
-      extraChips
-    }));
   } else {
     let prevRole = "";
     for (const msg of messages) {
