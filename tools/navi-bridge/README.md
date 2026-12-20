@@ -24,6 +24,9 @@ node tools/navi-bridge/server.mjs
 
 - **可用模型**：`t3/default`（新建线程时沿用项目默认模型，复用已有线程时保留该线程当前模型）或 `t3/<provider>/<model>`（默认暴露 `t3/antigravity/gemini-4-hydrogen`、`t3/antigravity/gemini-4-neon`、`t3/codex/gpt-6.2-sol`、`t3/claudeAgent/claude-sonnet-5-5`）。
 - **常用环境变量**：
+  - `NAVI_BRIDGE_ONLY_T3`：`1` 时启用纯 T3 模式（仅暴露 `t3/*` 模型，默认模型切为 `t3/default`，拒绝 `agy/*` 与 `codex/*` 请求）
+  - `NAVI_BRIDGE_DEFAULT_MODEL`：可选，默认模型（纯 T3 模式下默认 `t3/default`，否则保持 `agy/gemini-4-hydrogen-medium`）
+  - `NAVI_BRIDGE_T3_DEFAULT_PROVIDER` / `NAVI_BRIDGE_T3_DEFAULT_MODEL`：可选，当 T3 项目未设置默认模型时为 `t3/default` 提供回退 `provider` 与 `model`（`install-launchd.sh` 默认设为 `antigravity` / `gemini-4-hydrogen`，可传空字符串关闭）
   - `NAVI_BRIDGE_T3_ENABLED`：`auto`（默认）/ `1` / `0`
   - `NAVI_BRIDGE_T3_PROJECT`：目标 T3 项目目录（默认 `~/p5-navi-workspace`）
   - `NAVI_BRIDGE_T3_THREAD_ID`：可选，固定转发到指定线程 ID（设置后拒绝不匹配的 `X-T3-Thread-Id`）
@@ -35,10 +38,39 @@ node tools/navi-bridge/server.mjs
   - `T3_BIN`：可选，自定义 `t3` 可执行文件路径
 - **可选请求头**（或同名请求体字段）：
   - `X-T3-Thread-Id`（`t3_thread_id`）：显式指定已有线程 ID（必须属于 `NAVI_BRIDGE_T3_PROJECT`，否则返回 `403`）
-  - `X-Navi-Session`（`user`）：会话键，用于持久化复用同一 T3 线程（默认 `default`；**当前前端 `sns-ai.js` 尚未传递此头，因此暂共享同一 `default` 会话，多会话映射留待前端接入步骤**）
+  - `X-Navi-Session`（`user`）：会话键，用于持久化复用同一 T3 线程（默认 `default`；P5 Phone 前端现已按对话自动传入 `activeThread.id`）
   - `X-T3-New-Thread: 1`（`t3_new_thread: true`）：强制为当前会话开启新线程
   - 非流式成功响应会返回 `X-T3-Thread-Id` 响应头，便于客户端记录复用。
 - **并发与超时说明**：创建会话时按会话锁串行化并先持久化 `threadId` 再等待回复（避免超时/断开留下未映射线程），`configure` / `send` / 轮询按解析后的 `threadId` 锁串行化；官方 `t3 thread` CLI 暂无 `interrupt` 子命令，客户端断开或超时时桥接层会终止本地等待进程组（`SIGTERM` + `SIGKILL` 兜底），远端已在运行的 T3 回合会自然结束，后续 `send` 自动排入下一轮。
-- **向后兼容**：`agy/` 与 `codex/` 保持原有 CLI 参数、默认模型与提示词构建；新的非空 `messages` 校验仅作用于 `t3` 路由。
+- **向后兼容**：未设置 `NAVI_BRIDGE_ONLY_T3=1` 时，`agy/` 与 `codex/` 保持原有 CLI 参数、默认模型与提示词构建；新的非空 `messages` 校验仅作用于 `t3` 路由。
+
+## 方案 A：Mac `launchd` 后台自启 + Tailscale Funnel + iPhone 零手填预置
+
+1. **安装本机 `launchd` 后台服务（仅监听 `127.0.0.1:8790`、纯 T3 模式）**：
+   ```bash
+   ./tools/navi-bridge/install-launchd.sh
+   ```
+   服务名 `com.p5phone.navi-bridge`，日志位于 `~/Library/Logs/p5-navi-bridge.{log,err.log}`。
+2. **用 Tailscale Funnel 暴露固定 HTTPS 地址**（手机端无需安装或开启 Tailscale）：
+   ```bash
+   tailscale funnel --bg --yes 8790
+   tailscale funnel status
+   ```
+   首次使用可能需在 Tailscale 后台开启 HTTPS Certificates 与 Funnel ACL。
+3. **本机私有预置文件（已 gitignore，绝不入库）**：
+   在 `ios/navi-preset.local.json`（权限 `0600`）填入：
+   ```json
+   {
+     "id": "t3-navi-local",
+     "name": "Navi (T3)",
+     "provider": "openai",
+     "baseUrl": "https://<your-funnel-host>/v1",
+     "model": "t3/default",
+     "cachedModels": ["t3/default"],
+     "apiKey": "<token-from-~/.config/p5-navi-bridge/token>",
+     "activate": true
+   }
+   ```
+   Xcode 构建时，`ios/scripts/sync-web.sh` 会将该文件仅复制到 `P5Phone.app/navi-preset.local.json`（不在 `WebApp/` 内），App 首次启动自动导入并写入 iOS Keychain。
 
 > 仅限个人私有单设备使用；如需出门 5G 远程连接，请配合 Tailscale 或自有 HTTPS 反代使用，勿将裸 HTTP 端口直接暴露到公网。

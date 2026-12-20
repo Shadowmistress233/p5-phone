@@ -38,8 +38,14 @@ const MAX_CLI_OUTPUT_BYTES = 4 * 1024 * 1024;
 const MAX_TIMER_MS = 600000;
 const T3_TIMEOUT_MS = clampTimeoutMs(process.env.NAVI_BRIDGE_T3_TIMEOUT_MS, 110000);
 const T3_POLL_INTERVAL_MS = 400;
+const T3_DEFAULT_PROVIDER = (process.env.NAVI_BRIDGE_T3_DEFAULT_PROVIDER || "").trim();
+const T3_DEFAULT_MODEL = (process.env.NAVI_BRIDGE_T3_DEFAULT_MODEL || "").trim();
 const T3_OPTIONS = parseT3Options(process.env.NAVI_BRIDGE_T3_OPTIONS);
-const DEFAULT_MODEL = (process.env.NAVI_BRIDGE_DEFAULT_MODEL || "agy/gemini-4-hydrogen-medium").trim();
+const T3_ONLY = parseEnvBool(process.env.NAVI_BRIDGE_ONLY_T3);
+const DEFAULT_MODEL = (
+  process.env.NAVI_BRIDGE_DEFAULT_MODEL ||
+  (T3_ONLY ? "t3/default" : "agy/gemini-4-hydrogen-medium")
+).trim();
 const T3_ENABLED = resolveT3Enabled();
 
 const MODELS = [
@@ -116,7 +122,13 @@ function clampTimeoutMs(raw, fallback) {
   return Math.min(MAX_TIMER_MS, Math.max(5000, Math.floor(num)));
 }
 
+function parseEnvBool(raw) {
+  const mode = String(raw || "").trim().toLowerCase();
+  return mode === "1" || mode === "true" || mode === "yes" || mode === "on";
+}
+
 function resolveT3Enabled() {
+  if (T3_ONLY) return true;
   const mode = String(process.env.NAVI_BRIDGE_T3_ENABLED || "auto").trim().toLowerCase();
   if (mode === "1" || mode === "true" || mode === "yes" || mode === "on") return true;
   if (mode === "0" || mode === "false" || mode === "no" || mode === "off") return false;
@@ -329,7 +341,7 @@ function parseBackendModel(rawModel) {
   const cleaned = String(rawModel || "").trim();
   if (!cleaned) return { backend: "agy", model: "gemini-4-hydrogen-medium" };
   if (cleaned === "t3" || cleaned === "t3/default") {
-    return { backend: "t3", provider: null, model: null, displayModel: "t3/default" };
+    return { backend: "t3", provider: null, model: null, isDefault: true, displayModel: "t3/default" };
   }
   if (cleaned.startsWith("t3/")) {
     const rest = cleaned.slice("t3/".length);
@@ -998,6 +1010,26 @@ async function verifyThreadInProject(threadId, { signal, timeoutMs = 15000 } = {
   };
 }
 
+function getValidT3DefaultFallback() {
+  const safeSlug = /^[A-Za-z0-9._:@/-]+$/;
+  if (
+    T3_DEFAULT_PROVIDER &&
+    T3_DEFAULT_MODEL &&
+    !T3_DEFAULT_PROVIDER.startsWith("-") &&
+    !T3_DEFAULT_MODEL.startsWith("-") &&
+    !T3_DEFAULT_PROVIDER.includes("/") &&
+    safeSlug.test(T3_DEFAULT_PROVIDER) &&
+    safeSlug.test(T3_DEFAULT_MODEL)
+  ) {
+    return { provider: T3_DEFAULT_PROVIDER, model: T3_DEFAULT_MODEL };
+  }
+  return null;
+}
+
+function isMissingDefaultModelError(res) {
+  return /no default model|pass modelSelection/i.test(extractT3ErrorText(res));
+}
+
 function buildT3ModelFlags(provider, model) {
   if (!provider || !model) return [];
   const flags = ["--provider", provider, "--model", model];
@@ -1029,14 +1061,32 @@ async function runT3({
     const prompt = buildT3Prompt(messages, { isNewThread: true });
     const title = sessionKey === "default" ? "P5 Navi" : `P5 Navi (${sessionKey})`;
     // Omit --wait so we capture and persist threadId immediately before waiting via `show`.
-    const args = [
+    const runStart = (useProvider, useModel) => execT3("start", [
       "--title", title,
-      ...buildT3ModelFlags(provider, model),
+      ...buildT3ModelFlags(useProvider, useModel),
       "--json",
       T3_PROJECT,
       "-"
-    ];
-    const startRes = await execT3("start", args, { stdinText: prompt, signal, timeoutMs: T3_TIMEOUT_MS });
+    ], { stdinText: prompt, signal, timeoutMs: T3_TIMEOUT_MS });
+
+    let usedProvider = provider || null;
+    let usedModel = model || null;
+    let startRes = await runStart(usedProvider, usedModel);
+    if (
+      !startRes.aborted &&
+      !startRes.timedOut &&
+      startRes.code !== 0 &&
+      !usedProvider &&
+      !usedModel &&
+      isMissingDefaultModelError(startRes)
+    ) {
+      const fallback = getValidT3DefaultFallback();
+      if (fallback) {
+        usedProvider = fallback.provider;
+        usedModel = fallback.model;
+        startRes = await runStart(usedProvider, usedModel);
+      }
+    }
     if (startRes.aborted) {
       return { started: false, out: { text: "", threadId: null, runId: null, aborted: true } };
     }
@@ -1057,8 +1107,8 @@ async function runT3({
         state.sessions[sessionKey] = {
           threadId: info.threadId,
           project: T3_PROJECT,
-          provider: provider || null,
-          model: model || null,
+          provider: usedProvider,
+          model: usedModel,
           updatedAt: new Date().toISOString()
         };
       });
@@ -1264,8 +1314,9 @@ const server = http.createServer(async (req, res) => {
   const url = new URL(req.url || "/", `http://${req.headers.host || "localhost"}`);
 
   if (req.method === "GET" && url.pathname === "/health") {
+    const backends = T3_ONLY ? ["t3"] : (T3_ENABLED ? ["agy", "codex", "t3"] : ["agy", "codex"]);
     res.writeHead(200, { "Content-Type": "application/json" });
-    res.end(JSON.stringify({ ok: true, backends: T3_ENABLED ? ["agy", "codex", "t3"] : ["agy", "codex"] }));
+    res.end(JSON.stringify({ ok: true, backends }));
     return;
   }
 
@@ -1276,7 +1327,7 @@ const server = http.createServer(async (req, res) => {
   }
 
   if (req.method === "GET" && (url.pathname === "/v1/models" || url.pathname === "/models")) {
-    const visibleModels = T3_ENABLED ? [...MODELS, ...T3_MODELS] : MODELS;
+    const visibleModels = T3_ONLY ? T3_MODELS : (T3_ENABLED ? [...MODELS, ...T3_MODELS] : MODELS);
     res.writeHead(200, { "Content-Type": "application/json" });
     res.end(JSON.stringify({
       object: "list",
@@ -1300,9 +1351,15 @@ const server = http.createServer(async (req, res) => {
       return;
     }
 
-    const rawModel = String(body.model || DEFAULT_MODEL);
+    const rawModel = String(body.model || "").trim() || DEFAULT_MODEL;
     const parsed = parseBackendModel(rawModel);
     const { backend, model } = parsed;
+
+    if (T3_ONLY && backend !== "t3") {
+      res.writeHead(400, { "Content-Type": "application/json" });
+      res.end(JSON.stringify({ error: { message: "Only t3/* models are enabled on this bridge" } }));
+      return;
+    }
 
     let t3Options = null;
     if (backend === "t3") {
@@ -1462,14 +1519,23 @@ function getLanIps() {
 }
 
 server.listen(PORT, HOST, () => {
-  const ips = getLanIps();
   console.log(`P5 Navi Local Bridge listening on http://${HOST}:${PORT}`);
-  for (const ip of ips) {
-    console.log(`  LAN Base URL: http://${ip}:${PORT}/v1`);
+  if (HOST === "127.0.0.1" || HOST === "::1" || HOST === "localhost") {
+    console.log(`  Loopback Base URL: http://${HOST}:${PORT}/v1`);
+  } else {
+    for (const ip of getLanIps()) {
+      console.log(`  LAN Base URL: http://${ip}:${PORT}/v1`);
+    }
   }
   console.log(`  Token stored in: ${TOKEN_FILE}`);
-  console.log(`  Backends: agy=${AGY_BIN} | codex=${CODEX_BIN} | t3=${T3_BIN} (${T3_ENABLED ? "enabled" : "disabled"})`);
-  if (T3_ENABLED) {
+  if (T3_ONLY) {
+    console.log(`  Mode: t3-only | defaultModel=${DEFAULT_MODEL}`);
+    console.log(`  Backends: t3=${T3_BIN} (enabled)`);
     console.log(`  T3 Project: ${T3_PROJECT}`);
+  } else {
+    console.log(`  Backends: agy=${AGY_BIN} | codex=${CODEX_BIN} | t3=${T3_BIN} (${T3_ENABLED ? "enabled" : "disabled"})`);
+    if (T3_ENABLED) {
+      console.log(`  T3 Project: ${T3_PROJECT}`);
+    }
   }
 });
