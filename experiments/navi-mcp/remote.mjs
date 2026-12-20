@@ -18,6 +18,8 @@ const WEB_SESSION_TTL_MS = 30 * 86400000;
 
 // Single owner, one registered ChatGPT client. Tokens & device pairings persist in SQLite.
 export function configureRemote(app, { origin, redirect, owner, phone, secret }, store) {
+  // Trust the single loopback TLS reverse proxy (Caddy/Nginx) for express-rate-limit inside mcpAuthRouter.
+  app.set("trust proxy", 1);
   const issuer = new URL(origin);
   const resource = new URL("/mcp", issuer);
   if (issuer.protocol !== "https:" || issuer.origin !== origin ||

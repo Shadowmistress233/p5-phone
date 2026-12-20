@@ -8,7 +8,7 @@
 bash experiments/navi-mcp/deploy-mac.sh
 ```
 
-脚本会在首次运行时生成密钥到本机 `~/.config/p5-navi/keys.env`（绝不提交到 Git），并在服务器独立数据目录生成 `navi.db`（权限 `0600`，与 `releases/release.*` 解耦）。
+脚本优先从 1Password（`op://Agent-Secrets/P5 Phone - Navi MCP` 与 `op://Agent-Secrets/SSH - p5deploy`，通过 `~/.config/op/service_account_token` 免弹窗只读获取）拉取部署凭据，未配置 1Password 时自动回退到本机 `~/.config/p5-navi/keys.env` 与 `~/.ssh/id_ed25519_p5deploy`。服务器会在独立数据目录持久化 `navi.db`（权限 `0600`，与 `releases/release.*` 解耦），并在部署后自动校验 `/health`（确认 `sqlite` 已就绪）、OAuth 元数据与 `/mcp` 401 鉴权。
 
 ## 1. 在 ChatGPT 插件 / Dots 中配置
 
