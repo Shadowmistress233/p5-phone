@@ -8,7 +8,7 @@ StateDirectory=p5-navi
 StateDirectoryMode=0700
 WorkingDirectory=/opt/p5-phone/experiments/navi-mcp
 EnvironmentFile=/etc/p5-navi.env
-Environment=NODE_ENV=production NAVI_QUEUE_FILE=/var/lib/p5-navi/queue.json
+Environment=NODE_ENV=production NAVI_QUEUE_FILE=/var/lib/p5-navi/queue.json NAVI_DB_FILE=/var/lib/p5-navi/navi.db
 ExecStart=/usr/bin/env node server.mjs
 Restart=on-failure
 RestartSec=5

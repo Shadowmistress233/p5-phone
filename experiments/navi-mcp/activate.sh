@@ -24,8 +24,8 @@ fi
 node --env-file="$release/.env" --input-type=module - "$release" <<'JS'
 const { start } = await import(process.argv[2] + "/experiments/navi-mcp/server.mjs");
 const { NAVI_ORIGIN: origin, NAVI_CALLBACK: redirect, NAVI_OWNER_KEY: owner,
-  NAVI_PHONE_KEY: phone, NAVI_CLIENT_SECRET: secret, NAVI_QUEUE_FILE: file } = process.env;
-start(null, 0, { origin, redirect, owner, phone, secret, file }).on("listening", function () { this.close(); });
+  NAVI_PHONE_KEY: phone, NAVI_CLIENT_SECRET: secret } = process.env;
+start(null, 0, { origin, redirect, owner, phone, secret, dbFile: ":memory:" }).on("listening", function () { this.close(); });
 JS
 if [[ ! -e package.json ]]; then printf '%s\n' "$launcher" > package.json; fi
 switch_release() {

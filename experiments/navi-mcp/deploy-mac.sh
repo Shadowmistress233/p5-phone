@@ -34,7 +34,7 @@ git archive "$revision" -- assets data/{schedule,quests,locations,landmarks-cata
   "${remote[@]}" "cd $target/$stage && tar -xf -"
 {
   grep -E '^NAVI_(OWNER_KEY|PHONE_KEY|CLIENT_SECRET)=[a-f0-9]{64}$' "$keys"
-  printf 'NAVI_ORIGIN=%s\nNAVI_CALLBACK=%s\nNAVI_QUEUE_FILE=%s/queue.json\n' "$origin" "$callback" "$target"
+  printf 'NAVI_ORIGIN=%s\nNAVI_CALLBACK=%s\nNAVI_QUEUE_FILE=%s/queue.json\nNAVI_DB_FILE=%s/navi.db\n' "$origin" "$callback" "$target" "$target"
 } | "${remote[@]}" "cd $target/$stage && umask 077 && cat > .env && bash experiments/navi-mcp/activate.sh"
 curl -fsS --max-time 15 "$origin/.well-known/oauth-protected-resource/mcp" | grep -Fq "$origin/mcp"
 [[ $(curl -sS --max-time 15 -o /dev/null -w '%{http_code}' -X POST "$origin/mcp") == 401 ]]
