@@ -9,6 +9,7 @@ import {
   sendNativeAIChat,
   sendNativeAIChatStream,
   cancelNativeAIChat,
+  sendNativeBridgeRequest,
   onNativeEvent
 } from "./native-bridge.js";
 
@@ -745,18 +746,21 @@ function extractTextField(val) {
   return "";
 }
 
-async function callWebAIStream({ profileId, systemPrompt, messages, sessionId, signal, onDelta }) {
+async function callWebAIStream({ profileId, systemPrompt, messages, sessionId, contactId, threadId, newThread, model, signal, onDelta }) {
   const store = loadWebRawStore();
   const cfg = getWebProfileById(store, profileId);
+  const effectiveModel = String(model || cfg?.model || "").trim();
   if (!cfg?.apiKey) {
     return { ok: false, error: "还没填 Key，去接口设置里填一下。" };
   }
-  if (!cfg.model) {
+  if (!effectiveModel) {
     return { ok: false, error: "还没选模型，去接口设置里先点「检测可用模型」。" };
   }
 
   const startedAt = performance.now();
   const cleanSession = normalizeSessionId(sessionId);
+  const cleanContactId = normalizeSessionId(contactId);
+  const cleanThreadId = normalizeSessionId(threadId);
   const timeoutController = new AbortController();
   const onExternalAbort = () => timeoutController.abort();
   if (signal?.aborted) {
@@ -767,7 +771,8 @@ async function callWebAIStream({ profileId, systemPrompt, messages, sessionId, s
   const timer = setTimeout(() => timeoutController.abort(), 120000);
   let rawReply = "";
   let thinkingText = "";
-  let resolvedModel = cfg.model;
+  let resolvedModel = effectiveModel;
+  let resolvedThreadId = cleanThreadId || "";
 
   const emit = (contentDelta, thinkingDelta) => {
     if (contentDelta) rawReply += contentDelta;
@@ -815,10 +820,13 @@ async function callWebAIStream({ profileId, systemPrompt, messages, sessionId, s
         headers: {
           "Content-Type": "application/json",
           Authorization: `Bearer ${cfg.apiKey}`,
-          ...(cleanSession && isT3Model(cfg.model) ? { "X-Navi-Session": cleanSession } : {})
+          ...(cleanSession && isT3Model(effectiveModel) ? { "X-Navi-Session": cleanSession } : {}),
+          ...(cleanContactId && isT3Model(effectiveModel) ? { "X-T3-Contact-Id": cleanContactId } : {}),
+          ...(cleanThreadId && isT3Model(effectiveModel) ? { "X-T3-Thread-Id": cleanThreadId } : {}),
+          ...(newThread && isT3Model(effectiveModel) ? { "X-T3-New-Thread": "1" } : {})
         },
         body: JSON.stringify({
-          model: cfg.model,
+          model: effectiveModel,
           messages: apiMessages,
           temperature: 0.6,
           stream: true
@@ -831,6 +839,8 @@ async function callWebAIStream({ profileId, systemPrompt, messages, sessionId, s
       const errText = await res.text().catch(() => "");
       return { ok: false, error: friendlyWebFetchError(null, res.status, errText) };
     }
+    const hdrTid = res.headers.get("X-T3-Thread-Id");
+    if (hdrTid) resolvedThreadId = hdrTid;
 
     const contentType = (res.headers.get("content-type") || "").toLowerCase();
     if (!res.body || (!contentType.includes("text/event-stream") && contentType.includes("application/json"))) {
@@ -872,6 +882,9 @@ async function callWebAIStream({ profileId, systemPrompt, messages, sessionId, s
       if (json?.error) {
         streamError = String(json.error?.message || json.error || "服务异常");
         return;
+      }
+      if (typeof json?.t3_thread_id === "string" && json.t3_thread_id.trim()) {
+        resolvedThreadId = json.t3_thread_id.trim();
       }
       if (cfg.provider === "gemini") {
         const parts = json?.candidates?.[0]?.content?.parts || [];
@@ -922,6 +935,7 @@ async function callWebAIStream({ profileId, systemPrompt, messages, sessionId, s
       rawReply,
       thinkingText,
       model: resolvedModel,
+      threadId: resolvedThreadId || null,
       latencyMs: Math.round(performance.now() - startedAt)
     };
   } catch (err) {
@@ -1074,6 +1088,7 @@ export function createAIClient({ onStoreUpdate }) {
   const pendingTests = new Map();
   const pendingChats = new Map();
   const pendingStreamDeltas = new Map();
+  const pendingBridgeRequests = new Map();
   let saveResolvers = [];
 
   if (isNativeIOS()) {
@@ -1125,6 +1140,74 @@ export function createAIClient({ onStoreUpdate }) {
         resolve(payload);
       }
     });
+
+    onNativeEvent("aiBridgeResult", (payload) => {
+      const reqId = payload?.requestId;
+      const resolve = reqId ? pendingBridgeRequests.get(reqId) : null;
+      if (resolve) {
+        pendingBridgeRequests.delete(reqId);
+        resolve(payload);
+      }
+    });
+  }
+
+  async function t3Request(method, relPath, body = null) {
+    const requestId = `br-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`;
+    if (isNativeIOS()) {
+      return new Promise((resolve) => {
+        const timer = setTimeout(() => {
+          if (pendingBridgeRequests.has(requestId)) {
+            pendingBridgeRequests.delete(requestId);
+            resolve({ ok: false, status: 504, error: "桥接请求超时" });
+          }
+        }, 27000);
+        pendingBridgeRequests.set(requestId, (payload) => {
+          clearTimeout(timer);
+          resolve(payload || { ok: false, status: 500, error: "桥接请求失败" });
+        });
+        sendNativeBridgeRequest({
+          requestId,
+          method,
+          path: relPath,
+          ...(body && method !== "GET" && method !== "DELETE" ? { body } : {})
+        });
+      });
+    }
+
+    const store = loadWebRawStore();
+    const cfg = getWebProfileById(store, null);
+    if (!cfg || cfg.provider !== "openai" || !cfg.apiKey) {
+      return { ok: false, status: 400, error: "请先配置并启用 Navi 桥接接口" };
+    }
+    const base = normalizeOpenAIModelsUrl(cfg.baseUrl).replace(/\/models$/i, "");
+    const url = `${base}${relPath}`;
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 25000);
+    try {
+      const res = await fetch(url, {
+        method,
+        headers: {
+          Authorization: `Bearer ${cfg.apiKey}`,
+          ...(body && method !== "GET" && method !== "DELETE" ? { "Content-Type": "application/json" } : {})
+        },
+        ...(body && method !== "GET" && method !== "DELETE" ? { body: JSON.stringify(body) } : {}),
+        signal: controller.signal
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        return {
+          ok: false,
+          status: res.status,
+          data,
+          error: data?.error?.message || `请求失败（HTTP ${res.status}）`
+        };
+      }
+      return { ok: true, status: res.status, data };
+    } catch (err) {
+      return { ok: false, status: 0, error: err?.name === "AbortError" ? "请求超时" : friendlyWebFetchError(err) };
+    } finally {
+      clearTimeout(timer);
+    }
   }
 
   return {
@@ -1243,9 +1326,46 @@ export function createAIClient({ onStoreUpdate }) {
       return { requestId, ok: true, latencyMs: res.latencyMs, model: res.model };
     },
 
-    chatStream({ systemPrompt, messages, sessionId, onDelta }) {
+    listT3Contacts() {
+      return t3Request("GET", "/t3/contacts");
+    },
+
+    createT3Contact(input) {
+      return t3Request("POST", "/t3/contacts", input);
+    },
+
+    updateT3Contact(id, patch) {
+      return t3Request("PATCH", `/t3/contacts/${encodeURIComponent(id)}`, patch);
+    },
+
+    deleteT3Contact(id) {
+      return t3Request("DELETE", `/t3/contacts/${encodeURIComponent(id)}`);
+    },
+
+    browseT3Fs(dirPath = "") {
+      const q = dirPath ? `?path=${encodeURIComponent(dirPath)}` : "";
+      return t3Request("GET", `/t3/fs${q}`);
+    },
+
+    mkdirT3Fs(parentPath, name) {
+      return t3Request("POST", "/t3/fs/mkdir", { parentPath, name });
+    },
+
+    listT3Threads(contactId = "futaba") {
+      return t3Request("GET", `/t3/threads?contactId=${encodeURIComponent(contactId)}`);
+    },
+
+    getT3Thread(contactId, threadId, limit = 50) {
+      const q = `?contactId=${encodeURIComponent(contactId || "futaba")}&messages=${encodeURIComponent(String(limit))}`;
+      return t3Request("GET", `/t3/threads/${encodeURIComponent(threadId)}${q}`);
+    },
+
+    chatStream({ systemPrompt, messages, sessionId, contactId, threadId, newThread = false, model, onDelta }) {
       const requestId = `cs-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`;
       const cleanSession = normalizeSessionId(sessionId);
+      const cleanContactId = normalizeSessionId(contactId);
+      const cleanThreadId = normalizeSessionId(threadId);
+      const cleanModel = String(model || "").trim();
       if (isNativeIOS()) {
         const promise = new Promise((resolve) => {
           const timer = setTimeout(() => {
@@ -1278,14 +1398,19 @@ export function createAIClient({ onStoreUpdate }) {
               reply: parsed.reply,
               proposals: parsed.proposals.length ? parsed.proposals : fallbackProps,
               memoryOps: parsed.memoryOps || [],
-              thinkingText: String(payload.thinkingText || "").trim()
+              thinkingText: String(payload.thinkingText || "").trim(),
+              threadId: payload.threadId || cleanThreadId || null
             });
           });
           sendNativeAIChatStream({
             requestId,
             systemPrompt,
             messages,
-            ...(cleanSession ? { sessionId: cleanSession } : {})
+            ...(cleanSession ? { sessionId: cleanSession } : {}),
+            ...(cleanContactId ? { contactId: cleanContactId } : {}),
+            ...(cleanThreadId ? { threadId: cleanThreadId } : {}),
+            ...(newThread ? { newThread: true } : {}),
+            ...(cleanModel ? { model: cleanModel } : {})
           });
         });
         return {
@@ -1301,6 +1426,10 @@ export function createAIClient({ onStoreUpdate }) {
         systemPrompt,
         messages,
         sessionId: cleanSession,
+        contactId: cleanContactId,
+        threadId: cleanThreadId,
+        newThread,
+        model: cleanModel,
         signal: controller.signal,
         onDelta
       }).then((res) => {
@@ -1318,7 +1447,8 @@ export function createAIClient({ onStoreUpdate }) {
           reply: parsed.reply,
           proposals: parsed.proposals,
           memoryOps: parsed.memoryOps || [],
-          thinkingText: String(res.thinkingText || "").trim()
+          thinkingText: String(res.thinkingText || "").trim(),
+          threadId: res.threadId || cleanThreadId || null
         };
       });
       return {

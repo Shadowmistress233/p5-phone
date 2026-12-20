@@ -287,6 +287,35 @@ final class AppBridgeController: ObservableObject {
                 if let error = result.error { fields["error"] = error }
                 send("aiTestResult", fields)
             }
+        case "ai.bridge.request":
+            guard let requestId = payload["requestId"] as? String,
+                  let method = payload["method"] as? String,
+                  let path = payload["path"] as? String else { return }
+            let body = payload["body"] as? [String: Any]
+            Task { [weak self, weak webView] in
+                guard let self else { return }
+                var fields: [String: Any] = ["requestId": requestId, "ok": true]
+                do {
+                    let result = try await aiChat.bridgeJsonRequest(method: method, path: path, body: body)
+                    fields["status"] = result.status
+                    fields["data"] = result.data
+                    if !(200..<300).contains(result.status) {
+                        fields["ok"] = false
+                        if let dict = result.data as? [String: Any],
+                           let errObj = dict["error"] as? [String: Any],
+                           let msg = errObj["message"] as? String {
+                            fields["error"] = msg
+                        } else {
+                            fields["error"] = "请求失败（HTTP \(result.status)）"
+                        }
+                    }
+                } catch {
+                    fields["ok"] = false
+                    fields["error"] = error.localizedDescription
+                }
+                guard let webView, self.webView === webView else { return }
+                send("aiBridgeResult", fields)
+            }
         case "ai.chat.cancel":
             guard let requestId = payload["requestId"] as? String else { return }
             activeChatTasks[requestId]?.cancel()
@@ -302,10 +331,15 @@ final class AppBridgeController: ObservableObject {
                 return
             }
             let sessionId = payload["sessionId"] as? String
+            let contactId = payload["contactId"] as? String
+            let threadId = payload["threadId"] as? String
+            let newThread = (payload["newThread"] as? Bool) ?? false
+            let modelOverride = payload["model"] as? String
             if type == "ai.chat.stream" {
                 startChatStream(
                     requestId: requestId, systemPrompt: systemPrompt, messages: messages,
-                    sessionId: sessionId, webView: webView
+                    sessionId: sessionId, contactId: contactId, threadId: threadId,
+                    newThread: newThread, modelOverride: modelOverride, webView: webView
                 )
                 return
             }
@@ -369,7 +403,8 @@ final class AppBridgeController: ObservableObject {
 
     private func startChatStream(
         requestId: String, systemPrompt: String, messages: [[String: String]],
-        sessionId: String?, webView: WKWebView
+        sessionId: String?, contactId: String?, threadId: String?,
+        newThread: Bool, modelOverride: String?, webView: WKWebView
     ) {
         activeChatTasks[requestId] = Task { [weak self, weak webView] in
             guard let self else { return }
@@ -382,7 +417,8 @@ final class AppBridgeController: ObservableObject {
             var fields: [String: Any] = ["requestId": requestId, "ok": true]
             do {
                 let result = try await aiChat.chatStream(
-                    systemPrompt: systemPrompt, messages: messages, sessionId: sessionId
+                    systemPrompt: systemPrompt, messages: messages, sessionId: sessionId,
+                    contactId: contactId, threadId: threadId, newThread: newThread, modelOverride: modelOverride
                 ) { content, thinking in
                     // AIChatService invokes the callback synchronously on the main actor.
                     MainActor.assumeIsolated { batch.append(content, thinking) }
@@ -392,6 +428,7 @@ final class AppBridgeController: ObservableObject {
                 fields["thinkingText"] = result.thinkingText
                 fields["model"] = result.model
                 fields["latencyMs"] = result.latencyMs
+                if let tid = result.threadId { fields["threadId"] = tid }
             } catch is CancellationError {
                 fields["ok"] = false
                 fields["cancelled"] = true

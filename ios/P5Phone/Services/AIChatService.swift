@@ -9,6 +9,7 @@ final class AIChatService {
         let thinkingText: String
         let model: String
         let latencyMs: Int
+        let threadId: String?
     }
 
     private enum Provider: String, Codable {
@@ -389,24 +390,119 @@ final class AIChatService {
         }
     }
 
+    func bridgeJsonRequest(method: String, path: String, body: [String: Any]?) async throws -> (status: Int, data: Any) {
+        let upper = method.uppercased()
+        guard ["GET", "POST", "PATCH", "DELETE"].contains(upper) else {
+            throw ServiceError("不支持的桥接请求方法。")
+        }
+        guard path.hasPrefix("/t3/"),
+              path.unicodeScalars.allSatisfy({ $0.value >= 0x21 && $0.value <= 0x7E }),
+              !path.contains(".."),
+              !path.contains("//"),
+              !path.contains("@"),
+              !path.contains("://"),
+              !path.contains("#"),
+              !path.contains("\\") else {
+            throw ServiceError("无效的桥接请求路径。")
+        }
+        func isValidPercentEncoded(_ value: String, allowQuery: Bool) -> Bool {
+            let allowedChars = allowQuery
+                ? CharacterSet(charactersIn: "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-._~:@!$&'()*+,;=/?")
+                : CharacterSet(charactersIn: "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-._~:@!$&'()*+,;=/")
+            let hex = CharacterSet(charactersIn: "0123456789abcdefABCDEF")
+            let scalars = Array(value.unicodeScalars)
+            var i = 0
+            while i < scalars.count {
+                let s = scalars[i]
+                if s == "%" {
+                    guard i + 2 < scalars.count,
+                          hex.contains(scalars[i + 1]),
+                          hex.contains(scalars[i + 2]) else {
+                        return false
+                    }
+                    i += 3
+                } else if allowedChars.contains(s) {
+                    i += 1
+                } else {
+                    return false
+                }
+            }
+            return true
+        }
+        let profile = try profile(id: nil)
+        guard profile.provider == .openai else {
+            throw ServiceError("当前接口不支持 T3 通讯录。")
+        }
+        let key = try requiredApiKey(profileId: profile.id)
+        let modelsUrl = try endpoint(profile, models: true)
+        guard var components = URLComponents(url: modelsUrl, resolvingAgainstBaseURL: false) else {
+            throw ServiceError("API 地址无效。")
+        }
+        var basePath = components.percentEncodedPath
+        if basePath.hasSuffix("/models") {
+            basePath.removeLast("/models".count)
+        }
+        let splitIdx = path.firstIndex(of: "?")
+        let relPath = splitIdx.map { String(path[..<$0]) } ?? path
+        let rawQuery = splitIdx.map { String(path[path.index(after: $0)...]) }
+        guard isValidPercentEncoded(relPath, allowQuery: false),
+              rawQuery.map({ isValidPercentEncoded($0, allowQuery: true) }) ?? true else {
+            throw ServiceError("无效的桥接请求路径。")
+        }
+        components.percentEncodedPath = basePath + relPath
+        components.percentEncodedQuery = rawQuery
+        guard let url = components.url else {
+            throw ServiceError("API 地址无效。")
+        }
+
+        var request = URLRequest(url: url, timeoutInterval: 25)
+        request.httpMethod = upper
+        authorize(&request, provider: .openai, key: key)
+        if let body, upper != "GET" && upper != "DELETE" {
+            request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+            request.httpBody = try JSONSerialization.data(withJSONObject: body)
+        }
+
+        do {
+            let (data, response) = try await session.data(for: request, delegate: redirectGuard)
+            guard let http = response as? HTTPURLResponse else {
+                throw ServiceError("桥接服务返回了无效响应。")
+            }
+            let obj = (try? JSONSerialization.jsonObject(with: data)) ?? [:]
+            return (http.statusCode, obj)
+        } catch let error as URLError {
+            throw connectionError(error)
+        } catch let error as ServiceError {
+            throw error
+        } catch {
+            throw ServiceError(redact(error.localizedDescription, key: key))
+        }
+    }
+
     func chatStream(
         systemPrompt: String,
         messages: [[String: String]],
         sessionId: String? = nil,
+        contactId: String? = nil,
+        threadId: String? = nil,
+        newThread: Bool = false,
+        modelOverride: String? = nil,
         onDelta: @escaping @Sendable (_ contentDelta: String, _ thinkingDelta: String) -> Void
     ) async throws -> StreamChatResult {
         let start = DispatchTime.now().uptimeNanoseconds
         let profile = try profile(id: nil)
-        try requireModel(profile)
+        if nonEmpty(modelOverride) == nil { try requireModel(profile) }
         let key = try requiredApiKey(profileId: profile.id)
         let request = try completionRequest(
             profile, key: key, systemPrompt: systemPrompt, messages: messages,
-            test: false, stream: true, sessionId: sessionId
+            test: false, stream: true, sessionId: sessionId,
+            contactId: contactId, threadId: threadId, newThread: newThread, modelOverride: modelOverride
         )
 
         var reply = ""
         var thinking = ""
-        var model = profile.model
+        var model = nonEmpty(modelOverride) ?? profile.model
+        var resolvedThreadId = sanitizedSessionId(threadId)
         var pendingContent = ""
         var pendingThinking = ""
         let encodedKeys = [CharacterSet.alphanumerics,
@@ -445,6 +541,9 @@ final class AIChatService {
             if object["error"] is [String: Any] {
                 throw httpError(200, json: object, key: key)
             }
+            if let tid = nonEmpty(object["t3_thread_id"]) {
+                resolvedThreadId = redact(tid, key: key)
+            }
             let chunk = streamChunk(object, provider: profile.provider, streaming: streaming)
             if let reportedModel = chunk.model { model = reportedModel }
             if streaming {
@@ -471,6 +570,9 @@ final class AIChatService {
                 }
                 let object = (try? JSONSerialization.jsonObject(with: body)) as? [String: Any]
                 throw httpError(http.statusCode, json: object, key: key)
+            }
+            if let hdrTid = nonEmpty(http.value(forHTTPHeaderField: "X-T3-Thread-Id")) {
+                resolvedThreadId = redact(hdrTid, key: key)
             }
 
             var fallback: String?
@@ -508,7 +610,8 @@ final class AIChatService {
             return StreamChatResult(
                 rawReply: reply, thinkingText: thinking,
                 model: redact(model, key: key),
-                latencyMs: Int((DispatchTime.now().uptimeNanoseconds - start) / 1_000_000)
+                latencyMs: Int((DispatchTime.now().uptimeNanoseconds - start) / 1_000_000),
+                threadId: resolvedThreadId
             )
         } catch {
             try Task.checkCancellation()
@@ -681,8 +784,10 @@ final class AIChatService {
 
     private func completionRequest(
         _ config: Profile, key: String, systemPrompt: String, messages: [[String: String]],
-        test: Bool, stream: Bool = false, sessionId: String? = nil
+        test: Bool, stream: Bool = false, sessionId: String? = nil,
+        contactId: String? = nil, threadId: String? = nil, newThread: Bool = false, modelOverride: String? = nil
     ) throws -> URLRequest {
+        let effectiveModel = nonEmpty(modelOverride) ?? config.model
         var request = URLRequest(url: try endpoint(config, stream: stream), timeoutInterval: 120)
         request.httpMethod = "POST"
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
@@ -690,17 +795,30 @@ final class AIChatService {
         if stream { request.setValue("text/event-stream, application/json", forHTTPHeaderField: "Accept") }
         authorize(&request, provider: config.provider, key: key)
         if config.provider == .openai,
-           config.model == "t3" || config.model.hasPrefix("t3/"),
-           let session = sanitizedSessionId(sessionId) {
-            request.setValue(session, forHTTPHeaderField: "X-Navi-Session")
+           effectiveModel == "t3" || effectiveModel.hasPrefix("t3/") {
+            if let session = sanitizedSessionId(sessionId) {
+                request.setValue(session, forHTTPHeaderField: "X-Navi-Session")
+            }
+            if let cid = sanitizedSessionId(contactId) {
+                request.setValue(cid, forHTTPHeaderField: "X-T3-Contact-Id")
+            }
+            if let tid = sanitizedSessionId(threadId) {
+                request.setValue(tid, forHTTPHeaderField: "X-T3-Thread-Id")
+            }
+            if newThread {
+                request.setValue("1", forHTTPHeaderField: "X-T3-New-Thread")
+            }
         }
 
         var body: [String: Any]
         switch config.provider {
         case .openai:
+            let apiMessages: [[String: String]] = systemPrompt.isEmpty
+                ? messages
+                : [["role": "system", "content": systemPrompt]] + messages
             body = [
-                "model": config.model, "temperature": 0.6,
-                "messages": [["role": "system", "content": systemPrompt]] + messages
+                "model": effectiveModel, "temperature": 0.6,
+                "messages": apiMessages
             ]
             if test { body["max_tokens"] = 8 }
             if stream { body["stream"] = true }

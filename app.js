@@ -221,14 +221,107 @@ let customNaviAvatar = (() => {
   }
 })();
 
+const SNS_CONTACTS_CACHE_KEY = "p5-phone-sns-contacts-v1";
+const SNS_ACTIVE_CONTACT_KEY = "p5-phone-sns-active-contact-v1";
+const DEFAULT_T3_MODEL_LIST = [
+  "t3/default",
+  "t3/antigravity/gemini-helium",
+  "t3/antigravity/gemini-4-hydrogen",
+  "t3/antigravity/gemini-4-neon",
+  "t3/codex/gpt-6.2-sol",
+  "t3/claudeAgent/claude-sonnet-5-5"
+];
+
+let avatarsCatalog = [];
+let snsEnvironment = { id: "local", name: "Mac" };
+let snsAvailableT3Models = [...DEFAULT_T3_MODEL_LIST];
+let snsContacts = (() => {
+  try {
+    const raw = localStorage.getItem(SNS_CONTACTS_CACHE_KEY);
+    const parsed = raw ? JSON.parse(raw) : null;
+    if (Array.isArray(parsed) && parsed.length > 0) return parsed;
+  } catch {}
+  return [
+    {
+      id: "futaba",
+      name: "双叶",
+      subtitle: "生活与学习",
+      avatar: "futaba",
+      environmentId: "local",
+      projectPath: "",
+      model: "t3/default",
+      builtIn: true,
+      isNavi: true
+    }
+  ];
+})();
+let activeContactId = (() => {
+  try {
+    const saved = localStorage.getItem(SNS_ACTIVE_CONTACT_KEY) || "futaba";
+    return snsContacts.some((c) => c.id === saved) ? saved : "futaba";
+  } catch {
+    return "futaba";
+  }
+})();
+let snsSidebarTab = "chats"; // "chats" | "contacts"
+let snsRemoteThreadsByContact = {};
+let snsRemoteThreadsLoadingByContact = {};
+let snsRemoteThreadsSeqByContact = {};
+let snsOpenRemoteSeq = 0;
+let snsBrowserSeq = 0;
+let snsContactsLoadedFromBridge = false;
+let snsContactModalMode = null; // null | "add" | "edit"
+let snsEditingContactId = null;
+let snsDraftAvatarId = "makoto";
+let snsBrowserState = { currentPath: "", parentPath: null, roots: [], entries: [] };
+
+function getAvatarFileById(avatarId) {
+  const hit = (avatarsCatalog || []).find((a) => a.id === avatarId);
+  if (hit?.file) return `./${hit.file}`;
+  if (avatarId && /^[a-z0-9_-]{1,32}$/.test(avatarId)) {
+    return `./assets/avatars/${avatarId}.png`;
+  }
+  return "./assets/avatars/futaba.png";
+}
+
+function getActiveContact() {
+  return snsContacts.find((c) => c.id === activeContactId) || snsContacts[0] || {
+    id: "futaba",
+    name: "双叶",
+    subtitle: "生活与学习",
+    avatar: "futaba",
+    environmentId: "local",
+    projectPath: "",
+    model: "t3/default",
+    builtIn: true,
+    isNavi: true
+  };
+}
+
+function getContactAvatarSrc(contact = getActiveContact()) {
+  if (contact?.isNavi && customNaviAvatar) return customNaviAvatar;
+  return getAvatarFileById(contact?.avatar || "futaba");
+}
+
+function saveSnsContactsCache() {
+  try {
+    localStorage.setItem(SNS_CONTACTS_CACHE_KEY, JSON.stringify(snsContacts));
+    localStorage.setItem(SNS_ACTIVE_CONTACT_KEY, activeContactId);
+  } catch {}
+}
+
 function getNaviAvatarSrc() {
-  return customNaviAvatar || "./assets/navi-avatar.png";
+  return customNaviAvatar || "./assets/avatars/futaba.png";
 }
 
 function syncNaviAvatarImgs() {
-  const src = getNaviAvatarSrc();
-  document.querySelectorAll(".sns-top-avatar, .sns-avatar-img, .sys-avatar-thumb, .sns-mem-avatar").forEach((img) => {
-    img.src = src;
+  const naviSrc = getNaviAvatarSrc();
+  const activeSrc = getContactAvatarSrc();
+  document.querySelectorAll(".sys-avatar-thumb, .sns-mem-avatar").forEach((img) => {
+    img.src = naviSrc;
+  });
+  document.querySelectorAll(".sns-top-avatar").forEach((img) => {
+    img.src = activeSrc;
   });
 }
 
@@ -300,10 +393,17 @@ function getEditingAIProfile() {
 }
 
 function getActiveSnsThread() {
+  const contact = getActiveContact();
   let th = snsThreadStore.threads.find((t) => t.id === snsThreadStore.activeThreadId);
-  if (!th) {
-    th = snsThreadStore.threads[0] || createEmptyThread(getBeijingNow().dateKey);
-    if (!snsThreadStore.threads.length) snsThreadStore.threads.push(th);
+  const thContact = th?.contactId || "futaba";
+  if (!th || thContact !== contact.id) {
+    th = snsThreadStore.threads.find((t) => (t.contactId || "futaba") === contact.id);
+    if (!th) {
+      th = createEmptyThread(getBeijingNow().dateKey);
+      th.contactId = contact.id;
+      th.t3ThreadId = null;
+      snsThreadStore.threads.unshift(th);
+    }
     snsThreadStore.activeThreadId = th.id;
   }
   return th;
@@ -2849,26 +2949,473 @@ function autoResizeSnsInput(el) {
 function closeSnsOverlays() {
   isSnsSidebarOpen = false;
   isSnsMemoryOpen = false;
+  snsContactModalMode = null;
+  snsEditingContactId = null;
 }
 
 function openSnsSidebar(forceState) {
   isSnsMemoryOpen = false;
+  snsContactModalMode = null;
   isSnsSidebarOpen = typeof forceState === "boolean" ? forceState : !isSnsSidebarOpen;
+  if (isSnsSidebarOpen) {
+    syncSnsContactsFromBridge().then(() => {
+      if (isSnsSidebarOpen) refreshRemoteThreadsForContact(activeContactId);
+    });
+  }
   renderSns();
 }
 
 function openSnsMemoryDrawer(forceState) {
   isSnsSidebarOpen = false;
+  snsContactModalMode = null;
   isSnsMemoryOpen = typeof forceState === "boolean" ? forceState : !isSnsMemoryOpen;
   renderSns();
 }
 
+function shortProjectLabel(projectPath) {
+  const clean = String(projectPath || "").trim();
+  if (!clean) return "";
+  const parts = clean.split("/").filter(Boolean);
+  return parts[parts.length - 1] || clean;
+}
+
+function stripBridgePromptPrefix(text) {
+  return String(text || "")
+    .replace(/^<SYSTEM>[\s\S]*?<\/SYSTEM>\s*/, "")
+    .replace(/^\[此刻(?:状态)?\][^\n]*\n\n/, "")
+    .trim();
+}
+
+function convertRemoteMessagesToBubbles(remoteMessages, isNavi) {
+  const out = [];
+  let lastAiRunId = null;
+  for (let i = 0; i < (remoteMessages || []).length; i += 1) {
+    const m = remoteMessages[i];
+    if (!m || typeof m.text !== "string") continue;
+    const raw = m.text.trim();
+    if (!raw) continue;
+    if (m.role === "user") {
+      lastAiRunId = null;
+      out.push({
+        id: `rm-u-${m.runId || i}-${i}`,
+        role: "user",
+        content: isNavi ? stripBridgePromptPrefix(raw) : raw,
+        time: ""
+      });
+    } else if (m.role === "assistant") {
+      const parsed = isNavi ? parseStructuredAssistantText(raw) : { reply: raw, proposals: [] };
+      if (m.runId && m.runId === lastAiRunId && out.length > 0 && out[out.length - 1].role === "assistant") {
+        out[out.length - 1].content += `\n\n${parsed.reply}`;
+        if (parsed.proposals?.length) {
+          out[out.length - 1].proposals = [...(out[out.length - 1].proposals || []), ...parsed.proposals];
+        }
+      } else {
+        lastAiRunId = m.runId || null;
+        out.push({
+          id: `rm-a-${m.runId || i}-${i}`,
+          role: "assistant",
+          content: parsed.reply,
+          proposals: parsed.proposals || [],
+          time: ""
+        });
+      }
+    }
+  }
+  return out;
+}
+
+function isT3ModelId(model) {
+  const s = String(model || "").trim();
+  return s === "t3" || s.startsWith("t3/");
+}
+
+function canUseT3Bridge() {
+  const pf = getActiveAIProfile();
+  if (!pf || pf.provider !== "openai" || !pf.hasApiKey) return false;
+  return Boolean(
+    isT3ModelId(pf.model)
+    || (Array.isArray(pf.cachedModels) && pf.cachedModels.some(isT3ModelId))
+    || snsContactsLoadedFromBridge
+  );
+}
+
+async function syncSnsContactsFromBridge() {
+  if (!canUseT3Bridge()) return false;
+  const res = await aiClient.listT3Contacts();
+  if (!res?.ok || !Array.isArray(res.data?.contacts)) return false;
+  snsContactsLoadedFromBridge = true;
+  if (res.data.environment) snsEnvironment = res.data.environment;
+  if (Array.isArray(res.data.models) && res.data.models.length > 0) {
+    snsAvailableT3Models = res.data.models;
+  }
+  snsContacts = res.data.contacts;
+  if (!snsContacts.some((c) => c.id === activeContactId)) {
+    activeContactId = snsContacts[0]?.id || "futaba";
+  }
+  saveSnsContactsCache();
+  renderSns();
+  return true;
+}
+
+async function refreshRemoteThreadsForContact(contactId) {
+  if (!canUseT3Bridge()) return;
+  const seq = (snsRemoteThreadsSeqByContact[contactId] || 0) + 1;
+  snsRemoteThreadsSeqByContact[contactId] = seq;
+  snsRemoteThreadsLoadingByContact[contactId] = true;
+  if (isSnsSidebarOpen) renderSnsThreadsDrawer();
+  const res = await aiClient.listT3Threads(contactId);
+  if (snsRemoteThreadsSeqByContact[contactId] !== seq) return;
+  snsRemoteThreadsLoadingByContact[contactId] = false;
+  if (res?.ok && Array.isArray(res.data?.threads)) {
+    snsRemoteThreadsByContact[contactId] = res.data.threads;
+  }
+  if (isSnsSidebarOpen) renderSnsThreadsDrawer();
+}
+
+async function openRemoteT3Thread(contact, remoteThread) {
+  const seq = ++snsOpenRemoteSeq;
+  const res = await aiClient.getT3Thread(contact.id, remoteThread.threadId, 50);
+  if (seq !== snsOpenRemoteSeq) return;
+  if (!res?.ok) {
+    showToast(res?.error || "拉取线程失败");
+    return;
+  }
+  const bubbles = convertRemoteMessagesToBubbles(res.data?.messages || [], Boolean(contact.isNavi));
+  const dateKey = remoteThread.updatedAt
+    ? String(remoteThread.updatedAt).slice(0, 10)
+    : getBeijingNow().dateKey;
+  let existing = snsThreadStore.threads.find(
+    (t) => t.t3ThreadId === remoteThread.threadId && (t.contactId || "futaba") === contact.id
+  );
+  if (!existing) {
+    existing = {
+      id: `t3-${remoteThread.threadId.replace(/[^A-Za-z0-9_-]/g, "").slice(-16)}-${Date.now().toString(36).slice(-3)}`,
+      contactId: contact.id,
+      t3ThreadId: remoteThread.threadId,
+      title: remoteThread.title || "T3 对话",
+      dateKey,
+      updatedAt: remoteThread.updatedAt ? Date.parse(remoteThread.updatedAt) || Date.now() : Date.now(),
+      messages: bubbles
+    };
+    snsThreadStore.threads.unshift(existing);
+  } else {
+    existing.title = remoteThread.title || existing.title;
+    existing.dateKey = dateKey;
+    existing.updatedAt = remoteThread.updatedAt ? Date.parse(remoteThread.updatedAt) || Date.now() : Date.now();
+    if (bubbles.length > 0 || !(existing.messages?.length)) {
+      existing.messages = bubbles;
+    }
+  }
+  activeContactId = contact.id;
+  snsThreadStore.activeThreadId = existing.id;
+  saveSnsContactsCache();
+  saveSnsThreads(snsThreadStore);
+  closeSnsOverlays();
+  haptic("selection");
+  renderSns(true);
+}
+
+function selectSnsContact(contactId, { openChatsTab = true } = {}) {
+  if (!snsContacts.some((c) => c.id === contactId)) return;
+  activeContactId = contactId;
+  saveSnsContactsCache();
+  const target = getActiveSnsThread();
+  snsThreadStore.activeThreadId = target.id;
+  saveSnsThreads(snsThreadStore);
+  if (openChatsTab) snsSidebarTab = "chats";
+  refreshRemoteThreadsForContact(contactId);
+  haptic("selection");
+  renderSns(true);
+}
+
+function renderSnsContactsList() {
+  const host = document.getElementById("sns-contacts-list");
+  if (!host) return;
+  host.innerHTML = "";
+
+  for (const c of snsContacts) {
+    const li = document.createElement("li");
+    li.className = `sns-contact-row${c.id === activeContactId ? " is-active" : ""}`;
+    const sub = c.isNavi
+      ? `${c.subtitle || "生活与学习"}`
+      : `${shortProjectLabel(c.projectPath) || c.subtitle || "项目"} · ${c.model || "t3/default"}`;
+    li.innerHTML = `
+      <button type="button" class="sns-contact-row-main">
+        <img class="sns-contact-row-avatar" src="${escapeHtml(getContactAvatarSrc(c))}" alt="" decoding="async" />
+        <span class="sns-contact-row-info">
+          <span class="sns-contact-row-name">
+            <span>${escapeHtml(c.name)}</span>
+            ${c.builtIn ? '<span class="sns-contact-pin">置顶</span>' : ""}
+          </span>
+          <span class="sns-contact-row-sub">${escapeHtml(sub)}</span>
+        </span>
+      </button>
+      <button type="button" class="sns-contact-edit-btn" aria-label="编辑好友">编辑</button>
+    `;
+    li.querySelector(".sns-contact-row-main").addEventListener("click", () => {
+      selectSnsContact(c.id, { openChatsTab: true });
+    });
+    li.querySelector(".sns-contact-edit-btn").addEventListener("click", (ev) => {
+      ev.stopPropagation();
+      openSnsContactModal("edit", c.id);
+    });
+    host.appendChild(li);
+  }
+}
+
+async function openSnsContactModal(mode, contactId = null) {
+  isSnsSidebarOpen = false;
+  isSnsMemoryOpen = false;
+  snsContactModalMode = mode;
+  snsEditingContactId = mode === "edit" ? contactId : null;
+  const contact = mode === "edit"
+    ? snsContacts.find((c) => c.id === contactId)
+    : null;
+  snsDraftAvatarId = contact?.avatar || (mode === "add" ? "makoto" : "futaba");
+
+  const titleEl = document.getElementById("sns-contact-modal-title");
+  const nameEl = document.getElementById("sns-contact-name");
+  const envEl = document.getElementById("sns-contact-env-badge");
+  const modelEl = document.getElementById("sns-contact-model");
+  const pathWrap = document.getElementById("sns-contact-path-wrap");
+  const pathEl = document.getElementById("sns-contact-path");
+  const delBtn = document.getElementById("btn-sns-contact-delete");
+  const statusEl = document.getElementById("sns-contact-modal-status");
+
+  if (titleEl) titleEl.textContent = mode === "edit" ? "编辑好友" : "添加好友";
+  if (nameEl) nameEl.value = contact?.name || "";
+  const envName = String(snsEnvironment?.name || "Mac").trim();
+  if (envEl) envEl.textContent = envName.includes("本机") ? envName : `${envName} · 本机`;
+  if (statusEl) {
+    statusEl.textContent = "";
+    statusEl.classList.remove("is-err");
+  }
+  if (delBtn) delBtn.classList.toggle("is-hidden", mode !== "edit" || Boolean(contact?.builtIn));
+  if (pathWrap) pathWrap.style.display = contact?.builtIn ? "none" : "flex";
+  if (pathEl) pathEl.value = contact?.projectPath || "";
+
+  if (modelEl) {
+    const models = [...new Set([...(snsAvailableT3Models || []), contact?.model || "t3/default"])];
+    modelEl.innerHTML = models
+      .map((m) => `<option value="${escapeHtml(m)}">${escapeHtml(m)}</option>`)
+      .join("");
+    modelEl.value = contact?.model || models[0] || "t3/default";
+  }
+
+  renderSnsAvatarPicker();
+  renderSns();
+
+  if (!contact?.builtIn) {
+    await loadSnsFolderBrowser(contact?.projectPath || "");
+  }
+}
+
+function renderSnsAvatarPicker() {
+  const host = document.getElementById("sns-avatar-picker");
+  if (!host) return;
+  const items = (avatarsCatalog?.length ? avatarsCatalog : [
+    { id: "futaba", name: "双叶", file: "assets/avatars/futaba.png" },
+    { id: "makoto", name: "新岛真", file: "assets/avatars/makoto.png" },
+    { id: "kasumi", name: "芳泽霞", file: "assets/avatars/kasumi.png" },
+    { id: "ann", name: "高卷杏", file: "assets/avatars/ann.png" },
+    { id: "sumire", name: "芳泽堇", file: "assets/avatars/sumire.png" },
+    { id: "kawakami", name: "川上贞代", file: "assets/avatars/kawakami.png" },
+    { id: "haru", name: "奥村春", file: "assets/avatars/haru.png" },
+    { id: "phantom", name: "怪盗团", file: "assets/avatars/phantom.png" }
+  ]);
+  host.innerHTML = "";
+  for (const item of items) {
+    const btn = document.createElement("button");
+    btn.type = "button";
+    btn.className = `sns-avatar-opt${item.id === snsDraftAvatarId ? " is-picked" : ""}`;
+    btn.innerHTML = `<img src="./${escapeHtml(item.file)}" alt="${escapeHtml(item.name)}" decoding="async" /><span>${escapeHtml(item.name)}</span>`;
+    btn.addEventListener("click", () => {
+      snsDraftAvatarId = item.id;
+      haptic("selection");
+      renderSnsAvatarPicker();
+    });
+    host.appendChild(btn);
+  }
+}
+
+async function loadSnsFolderBrowser(dirPath = "") {
+  const listEl = document.getElementById("sns-folder-list");
+  const crumbEl = document.getElementById("sns-folder-crumb");
+  const upBtn = document.getElementById("btn-sns-folder-up");
+  const pathEl = document.getElementById("sns-contact-path");
+  if (!listEl) return;
+
+  const seq = ++snsBrowserSeq;
+  listEl.innerHTML = `<li class="sns-threads-empty">加载目录…</li>`;
+  const res = await aiClient.browseT3Fs(dirPath);
+  if (seq !== snsBrowserSeq || !snsContactModalMode) return;
+  if (!res?.ok) {
+    listEl.innerHTML = `<li class="sns-threads-empty">${escapeHtml(res?.error || "无法访问本机目录")}</li>`;
+    if (upBtn) upBtn.disabled = true;
+    return;
+  }
+  snsBrowserState = res.data;
+  if (crumbEl) crumbEl.textContent = res.data.currentPath || "~";
+  if (pathEl && !pathEl.value.trim()) pathEl.value = res.data.currentPath || "";
+  if (upBtn) upBtn.disabled = !res.data.parentPath;
+
+  listEl.innerHTML = "";
+  const entries = Array.isArray(res.data.entries) ? res.data.entries : [];
+  if (entries.length === 0) {
+    listEl.innerHTML = `<li class="sns-threads-empty">无子文件夹</li>`;
+    return;
+  }
+  for (const entry of entries) {
+    const li = document.createElement("li");
+    const btn = document.createElement("button");
+    btn.type = "button";
+    btn.className = "sns-folder-item";
+    btn.innerHTML = `<span>${escapeHtml(entry.name)}</span>${entry.isGitRepo ? '<span class="sns-folder-git">GIT</span>' : ""}`;
+    btn.addEventListener("click", () => {
+      if (pathEl) pathEl.value = entry.path;
+      loadSnsFolderBrowser(entry.path);
+    });
+    li.appendChild(btn);
+    listEl.appendChild(li);
+  }
+}
+
+async function saveSnsContactFromModal() {
+  const statusEl = document.getElementById("sns-contact-modal-status");
+  const nameEl = document.getElementById("sns-contact-name");
+  const modelEl = document.getElementById("sns-contact-model");
+  const pathEl = document.getElementById("sns-contact-path");
+  const saveBtn = document.getElementById("btn-sns-contact-save");
+
+  const name = String(nameEl?.value || "").trim();
+  const model = String(modelEl?.value || "t3/default").trim();
+  const projectPath = String(pathEl?.value || "").trim();
+  const editingContact = snsContactModalMode === "edit"
+    ? snsContacts.find((c) => c.id === snsEditingContactId)
+    : null;
+
+  const setStatus = (msg, isErr = false) => {
+    if (!statusEl) return;
+    statusEl.textContent = msg;
+    statusEl.classList.toggle("is-err", isErr);
+  };
+
+  if (!name) {
+    setStatus("请填写好友昵称", true);
+    return;
+  }
+  if (!editingContact?.builtIn && !projectPath) {
+    setStatus("请选择或填写项目目录", true);
+    return;
+  }
+  if (saveBtn) saveBtn.disabled = true;
+  setStatus("正在绑定 T3 项目…");
+
+  try {
+    const res = snsContactModalMode === "edit" && editingContact
+      ? await aiClient.updateT3Contact(editingContact.id, {
+        name,
+        avatar: snsDraftAvatarId,
+        model,
+        ...(editingContact.builtIn ? {} : { projectPath })
+      })
+      : await aiClient.createT3Contact({
+        name,
+        avatar: snsDraftAvatarId,
+        model,
+        projectPath
+      });
+    if (!res?.ok) {
+      setStatus(res?.error || "保存失败", true);
+      return;
+    }
+    if (Array.isArray(res.data?.contacts)) {
+      snsContacts = res.data.contacts;
+    }
+    const saved = res.data?.contact;
+    if (saved?.id) {
+      activeContactId = saved.id;
+      snsSidebarTab = "chats";
+    }
+    saveSnsContactsCache();
+    snsContactModalMode = null;
+    snsEditingContactId = null;
+    haptic("medium");
+    showToast(saved ? `已绑定 ${saved.name}` : "已保存");
+    refreshRemoteThreadsForContact(activeContactId);
+    renderSns(true);
+  } finally {
+    if (saveBtn) saveBtn.disabled = false;
+  }
+}
+
+async function deleteSnsContactFromModal() {
+  if (!snsEditingContactId || snsEditingContactId === "futaba") return;
+  const statusEl = document.getElementById("sns-contact-modal-status");
+  const res = await aiClient.deleteT3Contact(snsEditingContactId);
+  if (!res?.ok) {
+    if (statusEl) {
+      statusEl.textContent = res?.error || "删除失败";
+      statusEl.classList.add("is-err");
+    }
+    return;
+  }
+  if (Array.isArray(res.data?.contacts)) {
+    snsContacts = res.data.contacts;
+  }
+  if (snsStreamState) {
+    const activeStreamThread = snsThreadStore.threads.find((t) => t.id === snsStreamState.threadId);
+    if (activeStreamThread && (activeStreamThread.contactId || "futaba") === snsEditingContactId) {
+      snsStreamState.cancelFn?.();
+    }
+  }
+  delete snsRemoteThreadsByContact[snsEditingContactId];
+  delete snsRemoteThreadsLoadingByContact[snsEditingContactId];
+  delete snsRemoteThreadsSeqByContact[snsEditingContactId];
+  snsThreadStore.threads = snsThreadStore.threads.filter((t) => (t.contactId || "futaba") !== snsEditingContactId);
+  activeContactId = "futaba";
+  saveSnsContactsCache();
+  saveSnsThreads(snsThreadStore);
+  snsContactModalMode = null;
+  snsEditingContactId = null;
+  haptic("light");
+  renderSns(true);
+}
+
 function renderSnsThreadsDrawer() {
+  const activeContact = getActiveContact();
   const activeThread = getActiveSnsThread();
   const host = document.getElementById("sns-threads-list");
   const memBadge = document.getElementById("sns-mem-badge");
   const footDot = document.getElementById("sns-sidebar-dot");
   const footModel = document.getElementById("sns-sidebar-model");
+  const tabChats = document.getElementById("btn-sns-tab-chats");
+  const tabContacts = document.getElementById("btn-sns-tab-contacts");
+  const panelChats = document.getElementById("sns-panel-chats");
+  const panelContacts = document.getElementById("sns-panel-contacts");
+  const naviShortcuts = document.getElementById("sns-navi-shortcuts");
+  const stripAvatar = document.getElementById("sns-active-contact-avatar");
+  const stripName = document.getElementById("sns-active-contact-name");
+  const stripSub = document.getElementById("sns-active-contact-sub");
+
+  if (tabChats) {
+    tabChats.classList.toggle("is-active", snsSidebarTab === "chats");
+    tabChats.setAttribute("aria-selected", String(snsSidebarTab === "chats"));
+  }
+  if (tabContacts) {
+    tabContacts.classList.toggle("is-active", snsSidebarTab === "contacts");
+    tabContacts.setAttribute("aria-selected", String(snsSidebarTab === "contacts"));
+  }
+  if (panelChats) panelChats.classList.toggle("is-active", snsSidebarTab === "chats");
+  if (panelContacts) panelContacts.classList.toggle("is-active", snsSidebarTab === "contacts");
+  if (naviShortcuts) naviShortcuts.style.display = activeContact.isNavi ? "" : "none";
+  if (stripAvatar) stripAvatar.src = getContactAvatarSrc(activeContact);
+  if (stripName) stripName.textContent = activeContact.name;
+  if (stripSub) {
+    stripSub.textContent = activeContact.isNavi
+      ? (activeContact.subtitle || "生活与学习")
+      : (shortProjectLabel(activeContact.projectPath) || activeContact.model || "T3 项目");
+  }
 
   if (memBadge) memBadge.textContent = String(getNaviMemories().length);
 
@@ -2877,22 +3424,69 @@ function renderSnsThreadsDrawer() {
   if (footDot) footDot.classList.toggle("is-ready", isReady);
   if (footModel) {
     if (isReady) {
-      const shortModel = String(activeProfile.model || "").slice(0, 22);
-      footModel.textContent = shortModel;
+      const displayModel = (activeContact.isNavi && (!activeContact.model || activeContact.model === "t3/default"))
+        ? activeProfile.model
+        : (activeContact.model || activeProfile.model || "");
+      footModel.textContent = String(displayModel).slice(0, 22);
     } else {
       footModel.textContent = "未连接接口";
     }
+  }
+
+  if (snsSidebarTab === "contacts") {
+    renderSnsContactsList();
+    return;
   }
 
   if (!host) return;
   host.innerHTML = "";
 
   const todayKey = getBeijingNow().dateKey;
-  const avatarSrc = getNaviAvatarSrc();
+  const avatarSrc = getContactAvatarSrc(activeContact);
+  const remoteThreads = snsRemoteThreadsByContact[activeContact.id];
   const ul = document.createElement("ul");
   ul.className = "sns-thread-group-list";
 
-  for (const th of snsThreadStore.threads) {
+  if (Array.isArray(remoteThreads) && remoteThreads.length > 0) {
+    for (const rt of remoteThreads) {
+      const isActive = activeThread.t3ThreadId === rt.threadId;
+      const dk = rt.updatedAt ? String(rt.updatedAt).slice(0, 10) : todayKey;
+      const { month, day } = parseDateKey(dk);
+      const li = document.createElement("li");
+      li.className = `sns-thread-row${isActive ? " is-active" : ""}`;
+      li.innerHTML = `
+        <span class="sns-thread-date-tag" aria-hidden="true">${month}/${day}</span>
+        <div class="sns-thread-strip">
+          <button type="button" class="sns-thread-open">
+            <span class="sns-thread-avatar-wrap" aria-hidden="true">
+              <img class="sns-thread-avatar" src="${escapeHtml(avatarSrc)}" alt="" decoding="async" />
+            </span>
+            <span class="sns-thread-title">${escapeHtml(rt.title || "T3 对话")}</span>
+            ${rt.status === "running" ? '<span class="sns-thread-status-dot" aria-label="运行中"></span>' : ""}
+          </button>
+        </div>
+      `;
+      li.querySelector(".sns-thread-open").addEventListener("click", () => {
+        openRemoteT3Thread(activeContact, rt);
+      });
+      ul.appendChild(li);
+    }
+    host.appendChild(ul);
+    return;
+  }
+
+  if (snsRemoteThreadsLoadingByContact[activeContact.id]) {
+    host.innerHTML = `<div class="sns-threads-empty">同步 T3 对话…</div>`;
+    return;
+  }
+
+  const localList = snsThreadStore.threads.filter((t) => (t.contactId || "futaba") === activeContact.id);
+  if (localList.length === 0) {
+    host.innerHTML = `<div class="sns-threads-empty">暂无对话，点「+ 新对话」开始</div>`;
+    return;
+  }
+
+  for (const th of localList) {
     const isActive = th.id === activeThread.id;
     const dk = th.dateKey || todayKey;
     const { month, day } = parseDateKey(dk);
@@ -2904,7 +3498,7 @@ function renderSnsThreadsDrawer() {
       <div class="sns-thread-strip">
         <button type="button" class="sns-thread-open">
           <span class="sns-thread-avatar-wrap" aria-hidden="true">
-            <img class="sns-thread-avatar" src="${escapeHtml(avatarSrc)}" alt="" />
+            <img class="sns-thread-avatar" src="${escapeHtml(avatarSrc)}" alt="" decoding="async" />
           </span>
           <span class="sns-thread-title">${escapeHtml(th.title || "新对话")}</span>
         </button>
@@ -2969,15 +3563,21 @@ function renderSnsMemoryDrawer() {
 }
 
 function startNewSnsThread() {
+  const contact = getActiveContact();
   const prev = getActiveSnsThread();
   if (prev && (prev.messages || []).length > 0) {
     prev.digest = deriveThreadDigest(prev);
   }
-  const existingEmpty = snsThreadStore.threads.find((t) => (t.messages || []).length === 0);
+  const existingEmpty = snsThreadStore.threads.find(
+    (t) => (t.contactId || "futaba") === contact.id && (t.messages || []).length === 0
+  );
   if (existingEmpty) {
+    existingEmpty.t3ThreadId = null;
     snsThreadStore.activeThreadId = existingEmpty.id;
   } else {
     const fresh = createEmptyThread(getBeijingNow().dateKey);
+    fresh.contactId = contact.id;
+    fresh.t3ThreadId = null;
     snsThreadStore.threads.unshift(fresh);
     snsThreadStore.activeThreadId = fresh.id;
   }
@@ -3541,7 +4141,8 @@ function buildAiTurnElement({ lines, time, isError, isThinking, showAvatar = tru
     const avatarSlot = document.createElement("div");
     avatarSlot.className = "sns-avatar-slot";
     if (first && showAvatar) {
-      avatarSlot.innerHTML = `<img class="sns-avatar-img" src="${escapeHtml(getNaviAvatarSrc())}" alt="Navi" />`;
+      const contact = getActiveContact();
+      avatarSlot.innerHTML = `<img class="sns-avatar-img" src="${escapeHtml(getContactAvatarSrc(contact))}" alt="${escapeHtml(contact.name)}" decoding="async" />`;
     }
 
     const bubble = document.createElement("div");
@@ -3680,11 +4281,27 @@ function renderSns(scrollToBottom = false) {
 
   if (!list) return;
 
+  const activeContact = getActiveContact();
+  const topAvatar = document.getElementById("sns-top-avatar");
+  const topName = document.getElementById("sns-top-name");
+  const topSub = document.getElementById("sns-top-sub");
+  const contactModal = document.getElementById("sns-contact-modal");
+  if (topAvatar) {
+    topAvatar.src = getContactAvatarSrc(activeContact);
+    topAvatar.alt = activeContact.name;
+  }
+  if (topName) topName.textContent = activeContact.name;
+  if (topSub) {
+    topSub.textContent = activeContact.isNavi
+      ? ""
+      : (shortProjectLabel(activeContact.projectPath) || activeContact.model || "");
+  }
+
   const activeProfile = getActiveAIProfile();
   const isReady = Boolean(activeProfile?.hasApiKey && activeProfile?.model);
   if (dot) dot.classList.toggle("is-ready", isReady);
 
-  const hasOverlay = isSnsSidebarOpen || isSnsMemoryOpen;
+  const hasOverlay = isSnsSidebarOpen || isSnsMemoryOpen || Boolean(snsContactModalMode);
   if (backdrop) backdrop.classList.toggle("is-hidden", !hasOverlay);
   if (sidebar) {
     sidebar.classList.toggle("is-open", isSnsSidebarOpen);
@@ -3695,6 +4312,10 @@ function renderSns(scrollToBottom = false) {
     memDrawer.classList.toggle("is-open", isSnsMemoryOpen);
     memDrawer.setAttribute("aria-hidden", String(!isSnsMemoryOpen));
     if (isSnsMemoryOpen) renderSnsMemoryDrawer();
+  }
+  if (contactModal) {
+    contactModal.classList.toggle("is-open", Boolean(snsContactModalMode));
+    contactModal.setAttribute("aria-hidden", String(!snsContactModalMode));
   }
   if (sendBtn) {
     sendBtn.disabled = false;
@@ -3708,7 +4329,12 @@ function renderSns(scrollToBottom = false) {
   list.innerHTML = "";
 
   if (messages.length === 0) {
-    const lines = getNaviGreetingLines(snapshot);
+    const lines = activeContact.isNavi
+      ? getNaviGreetingLines(snapshot)
+      : [
+        `${activeContact.name} · ${shortProjectLabel(activeContact.projectPath) || activeContact.subtitle || "项目"}`,
+        `模型：${activeContact.model || "t3/default"}`
+      ];
     const extraChips = [];
     if (!activeProfile?.hasApiKey) {
       lines.push("还没联网，去设置里填一下接口就能聊。");
@@ -3717,13 +4343,13 @@ function renderSns(scrollToBottom = false) {
           label: "去配接口 ›",
           onClick: () => openSettingsView("sns", "api-list")
         },
-        {
+        ...(activeContact.isNavi ? [{
           label: "先看个参考排法",
           attr: "data-sns-run-demo",
           onClick: () => runSnsDemo("今天下午和晚上怎么排？我想把学习和打游戏都顾上。")
-        }
+        }] : [])
       );
-    } else if (!activeProfile?.model) {
+    } else if (!activeProfile?.model && !activeContact.model) {
       lines.push("Key 存好了，去设置里点一下检测模型就能开始。");
       extraChips.push({
         label: "去选模型 ›",
@@ -3874,8 +4500,9 @@ async function sendSnsMessage(rawText, options = {}) {
     }
   }, 150);
 
+  const activeContact = getActiveContact();
   const snapshot = buildSnsContextSnapshot();
-  const systemPrompt = buildNaviSystemPrompt(snapshot);
+  const systemPrompt = activeContact.isNavi ? buildNaviSystemPrompt(snapshot) : "";
   const bounded = buildBoundedContextMessages(activeThread.messages);
   if (options.apiContent && bounded.messages.length > 0) {
     bounded.messages[bounded.messages.length - 1] = {
@@ -3883,11 +4510,31 @@ async function sendSnsMessage(rawText, options = {}) {
       content: options.apiContent
     };
   }
+  const useT3 = !activeContact.isNavi || canUseT3Bridge();
+  let modelOverride;
+  if (useT3) {
+    if (activeContact.isNavi) {
+      const cm = String(activeContact.model || "").trim();
+      modelOverride = (cm && cm !== "t3/default")
+        ? cm
+        : (isT3ModelId(activeProfile?.model) ? undefined : (cm || undefined));
+    } else {
+      modelOverride = activeContact.model || "t3/default";
+    }
+  }
+  const hasExistingMessages = activeThread.messages.length > 1;
+  const wantNewT3Thread = !activeThread.t3ThreadId && !hasExistingMessages;
 
   const streamHandle = aiClient.chatStream({
     systemPrompt,
     messages: bounded.messages,
     sessionId: activeThread.id,
+    ...(useT3 ? {
+      contactId: activeContact.id,
+      threadId: activeThread.t3ThreadId || undefined,
+      newThread: wantNewT3Thread,
+      ...(modelOverride ? { model: modelOverride } : {})
+    } : {}),
     onDelta(contentDelta, thinkingDelta) {
       if (!snsStreamState) return;
       if (contentDelta) snsStreamState.rawContent += contentDelta;
@@ -3911,9 +4558,12 @@ async function sendSnsMessage(rawText, options = {}) {
     renderSns(false);
     return;
   }
+  if (res.threadId && !activeThread.t3ThreadId) {
+    activeThread.t3ThreadId = res.threadId;
+  }
   if (res.ok) {
     let appliedMemEvents = [];
-    if (Array.isArray(res.memoryOps) && res.memoryOps.length > 0) {
+    if (activeContact.isNavi && Array.isArray(res.memoryOps) && res.memoryOps.length > 0) {
       const { nextMemories, applied } = applyMemoryOps(getNaviMemories(), res.memoryOps, getBeijingNow().dateKey);
       if (applied.length > 0) {
         appState.naviMemories = nextMemories;
@@ -3925,14 +4575,15 @@ async function sendSnsMessage(rawText, options = {}) {
       id: `a-${Date.now().toString(36)}`,
       role: "assistant",
       content: res.reply,
-      proposals: res.proposals || [],
-      visual: options.reviewVisual ? buildReviewVisualPayload() : null,
+      proposals: activeContact.isNavi ? (res.proposals || []) : [],
+      visual: activeContact.isNavi && options.reviewVisual ? buildReviewVisualPayload() : null,
       thinkingText: res.thinkingText || partialThinking,
       memoryEvents: appliedMemEvents,
       time: replyTime
     });
     activeThread.digest = deriveThreadDigest(activeThread);
     haptic("medium");
+    if (canUseT3Bridge()) refreshRemoteThreadsForContact(activeContact.id);
   } else if ((res.cancelled || res.timedOut) && partialBeforeStop) {
     activeThread.messages.push({
       id: `a-${Date.now().toString(36)}`,
@@ -4328,15 +4979,87 @@ function bindEvents() {
     renderSettings();
   });
 
-  // SNS Full-Height Sidebar & Navi Memory Drawer events
+  // SNS Full-Height Sidebar, Contacts, Add Friend Modal & Navi Memory Drawer events
   document.getElementById("btn-sns-drawer").addEventListener("click", () => {
     haptic("selection");
     openSnsSidebar();
   });
 
+  document.getElementById("btn-sns-tab-chats").addEventListener("click", () => {
+    snsSidebarTab = "chats";
+    haptic("selection");
+    renderSnsThreadsDrawer();
+  });
+
+  document.getElementById("btn-sns-tab-contacts").addEventListener("click", () => {
+    snsSidebarTab = "contacts";
+    haptic("selection");
+    syncSnsContactsFromBridge();
+    renderSnsThreadsDrawer();
+  });
+
+  document.getElementById("btn-sns-refresh-threads").addEventListener("click", () => {
+    haptic("light");
+    refreshRemoteThreadsForContact(activeContactId);
+  });
+
+  document.getElementById("btn-sns-add-contact").addEventListener("click", () => {
+    haptic("selection");
+    openSnsContactModal("add");
+  });
+
+  document.getElementById("btn-close-sns-contact-modal").addEventListener("click", () => {
+    snsContactModalMode = null;
+    snsEditingContactId = null;
+    renderSns();
+  });
+
+  document.getElementById("btn-sns-contact-cancel").addEventListener("click", () => {
+    snsContactModalMode = null;
+    snsEditingContactId = null;
+    renderSns();
+  });
+
+  document.getElementById("btn-sns-contact-save").addEventListener("click", () => {
+    saveSnsContactFromModal();
+  });
+
+  document.getElementById("btn-sns-contact-delete").addEventListener("click", () => {
+    deleteSnsContactFromModal();
+  });
+
+  document.getElementById("btn-sns-folder-up").addEventListener("click", () => {
+    if (!snsBrowserState.parentPath) return;
+    const pathEl = document.getElementById("sns-contact-path");
+    if (pathEl) pathEl.value = snsBrowserState.parentPath;
+    loadSnsFolderBrowser(snsBrowserState.parentPath);
+  });
+
+  document.getElementById("btn-sns-folder-mkdir").addEventListener("click", async () => {
+    const folderName = window.prompt("新建文件夹名称");
+    if (!folderName || !folderName.trim()) return;
+    const res = await aiClient.mkdirT3Fs(snsBrowserState.currentPath || "", folderName.trim());
+    if (!res?.ok) {
+      const statusEl = document.getElementById("sns-contact-modal-status");
+      if (statusEl) {
+        statusEl.textContent = res?.error || "创建失败";
+        statusEl.classList.add("is-err");
+      }
+      return;
+    }
+    const pathEl = document.getElementById("sns-contact-path");
+    if (pathEl && res.data?.path) pathEl.value = res.data.path;
+    loadSnsFolderBrowser(res.data?.path || snsBrowserState.currentPath);
+  });
+
   document.getElementById("btn-sns-memory").addEventListener("click", () => {
     haptic("selection");
-    openSnsMemoryDrawer();
+    const c = getActiveContact();
+    if (c.isNavi) {
+      openSnsMemoryDrawer();
+    } else {
+      openSnsContactModal("edit", c.id);
+    }
   });
 
   document.getElementById("btn-sns-open-memory").addEventListener("click", () => {
@@ -5101,7 +5824,11 @@ async function syncWithCloud({ force = false, showFeedback = false } = {}) {
 async function init() {
   aiClient = createAIClient({
     onStoreUpdate(store) {
+      const prevProfileId = snsAIStore?.activeProfileId;
       snsAIStore = store;
+      if (prevProfileId && prevProfileId !== store.activeProfileId) {
+        snsContactsLoadedFromBridge = false;
+      }
       if (snsEditingProfileId !== null && !store.profiles.some((p) => p.id === snsEditingProfileId)) {
         snsEditingProfileId = store.activeProfileId;
       }
@@ -5124,16 +5851,23 @@ async function init() {
     const pubRes = await fetch("./data/schedule.json");
     return await pubRes.json();
   };
-  const [schedJson, locRes, questsRes, catalogRes] = await Promise.all([
+  const [schedJson, locRes, questsRes, catalogRes, avatarsRes] = await Promise.all([
     fetchScheduleJson(),
     fetch("./data/locations.json"),
     fetch("./data/quests.json"),
-    fetch("./data/landmarks-catalog.json")
+    fetch("./data/landmarks-catalog.json"),
+    fetch("./data/avatars-catalog.json").catch(() => null)
   ]);
   scheduleData = schedJson;
   locationsData = await locRes.json();
   questsData = await questsRes.json();
   landmarksCatalog = await catalogRes.json();
+  if (avatarsRes?.ok) {
+    try {
+      const avJson = await avatarsRes.json();
+      avatarsCatalog = Array.isArray(avJson?.items) ? avJson.items : [];
+    } catch {}
+  }
   landmarkSizesMap = Object.fromEntries(
     (landmarksCatalog?.items || []).map((it) => [it.id, { w: it.w, h: it.h }])
   );

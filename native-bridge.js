@@ -130,6 +130,10 @@ export function cancelNativeAIChat(requestId) {
   post("ai.chat.cancel", { requestId });
 }
 
+export function sendNativeBridgeRequest(payload) {
+  post("ai.bridge.request", payload);
+}
+
 export function requestSyncConfig() {
   post("sync.config.get");
 }
