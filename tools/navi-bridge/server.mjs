@@ -36,6 +36,7 @@ const T3_FIXED_THREAD_ID = (process.env.NAVI_BRIDGE_T3_THREAD_ID || "").trim();
 const T3_STATE_FILE = process.env.NAVI_BRIDGE_T3_STATE_FILE || path.join(CONFIG_DIR, "t3-threads.json");
 const T3_CONTACTS_FILE = process.env.NAVI_BRIDGE_T3_CONTACTS_FILE || path.join(CONFIG_DIR, "contacts.json");
 const T3_HIDDEN_THREADS_FILE = process.env.NAVI_BRIDGE_T3_HIDDEN_FILE || path.join(CONFIG_DIR, "hidden-threads.json");
+const T3_DAILY_MISSION_FILE = process.env.NAVI_BRIDGE_DAILY_MISSION_FILE || path.join(CONFIG_DIR, "daily-mission.json");
 const T3_BROWSE_ROOTS = resolveBrowseRoots(process.env.NAVI_BRIDGE_T3_BROWSE_ROOTS);
 const BRIDGE_ENV_NAME = (process.env.NAVI_BRIDGE_ENV_NAME || os.hostname().replace(/\.local$/i, "") || "Mac").trim();
 const MAX_CLI_OUTPUT_BYTES = 4 * 1024 * 1024;
@@ -220,7 +221,7 @@ function setCors(res) {
   res.setHeader("Access-Control-Allow-Origin", "*");
   res.setHeader("Access-Control-Allow-Headers", "Authorization, Content-Type, X-T3-Thread-Id, X-Navi-Session, X-T3-New-Thread, X-T3-Contact-Id, X-Navi-Ephemeral");
   res.setHeader("Access-Control-Expose-Headers", "X-T3-Thread-Id");
-  res.setHeader("Access-Control-Allow-Methods", "GET, POST, PATCH, DELETE, OPTIONS");
+  res.setHeader("Access-Control-Allow-Methods", "GET, POST, PUT, PATCH, DELETE, OPTIONS");
 }
 
 function readJsonBody(req, maxBytes = 512 * 1024) {
@@ -1248,6 +1249,47 @@ function hideT3ThreadId(threadId) {
     }
     return changed;
   });
+}
+
+function loadDailyMission() {
+  try {
+    if (!fs.existsSync(T3_DAILY_MISSION_FILE)) return null;
+    const parsed = JSON.parse(fs.readFileSync(T3_DAILY_MISSION_FILE, "utf8"));
+    if (!parsed || typeof parsed !== "object") return null;
+    const dateKey = String(parsed.dateKey || "").trim();
+    const main = String(parsed.main || "").replace(/\s+/g, " ").trim().slice(0, 48);
+    const sub = String(parsed.sub || "").replace(/\s+/g, " ").trim().slice(0, 64);
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(dateKey) || !main) return null;
+    return {
+      dateKey,
+      main,
+      sub,
+      updatedAt: typeof parsed.updatedAt === "string" ? parsed.updatedAt : null
+    };
+  } catch {
+    return null;
+  }
+}
+
+function saveDailyMission(input) {
+  const dateKey = String(input?.dateKey || "").trim();
+  const main = String(input?.main || "").replace(/\s+/g, " ").trim().slice(0, 48);
+  const sub = String(input?.sub || "").replace(/\s+/g, " ").trim().slice(0, 64);
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(dateKey)) {
+    throw makeHttpError("Invalid dateKey (expected YYYY-MM-DD)", 400);
+  }
+  if (!main) {
+    throw makeHttpError("main text is required", 400);
+  }
+  const doc = {
+    version: 1,
+    dateKey,
+    main,
+    sub,
+    updatedAt: new Date().toISOString()
+  };
+  atomicWriteJson(T3_DAILY_MISSION_FILE, doc);
+  return { dateKey: doc.dateKey, main: doc.main, sub: doc.sub, updatedAt: doc.updatedAt };
 }
 
 function normalizeThreadSummary(t) {
@@ -2613,6 +2655,18 @@ const server = http.createServer(async (req, res) => {
           contactId: contact.id,
           skills: listSkillsForProject(contact.projectPath)
         });
+        return;
+      }
+
+      // 6. Futaba Daily Mission Brush Banner (shown on Today tab)
+      if (req.method === "GET" && t3Route === "/t3/daily-mission") {
+        sendJson(200, { ok: true, mission: loadDailyMission() });
+        return;
+      }
+      if (req.method === "PUT" && t3Route === "/t3/daily-mission") {
+        const body = await readJsonBody(req);
+        const saved = saveDailyMission(body);
+        sendJson(200, { ok: true, mission: saved });
         return;
       }
 
