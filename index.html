@@ -299,10 +299,25 @@
         <!-- Populated by app.js -->
       </main>
 
-      <!-- Minimal Messenger Composer (auto-growing multiline textarea) -->
+      <!-- Minimal Messenger Composer (auto-growing multiline textarea + model switcher + / skill picker + quote bar) -->
       <div class="sns-composer-wrap">
+        <div id="sns-skill-popover" class="sns-composer-popover is-hidden" role="listbox" aria-label="选择技能"></div>
+        <div id="sns-model-popover" class="sns-composer-popover is-hidden" role="listbox" aria-label="切换模型"></div>
+
+        <div id="sns-quote-bar" class="sns-quote-bar is-hidden" aria-live="polite">
+          <div class="sns-quote-bar-body">
+            <span id="sns-quote-sender" class="sns-quote-sender">引用</span>
+            <span id="sns-quote-preview" class="sns-quote-preview"></span>
+          </div>
+          <button type="button" id="btn-sns-quote-clear" class="sns-quote-clear" aria-label="取消引用">×</button>
+        </div>
+
         <form id="sns-composer-form" class="sns-composer-form">
-          <textarea id="sns-input" class="line-input sns-input" rows="1" placeholder="发消息…" autocomplete="off"></textarea>
+          <button type="button" id="btn-sns-model-switch" class="sns-model-trigger" aria-label="切换模型" aria-haspopup="listbox" aria-expanded="false">
+            <svg viewBox="0 0 256 256" aria-hidden="true"><path fill="currentColor" d="M223.68,66.15,135.68,18a15.88,15.88,0,0,0-15.36,0l-88,48.17a16,16,0,0,0-8.32,14v95.64a16,16,0,0,0,8.32,14l88,48.17a15.88,15.88,0,0,0,15.36,0l88-48.17a16,16,0,0,0,8.32-14V80.18A16,16,0,0,0,223.68,66.15ZM128,32l80.35,44L128,120,47.65,76ZM40,90l80,43.78v85.79L40,175.82Zm96,129.57V133.82L216,90v85.78Z"/></svg>
+            <span id="sns-model-trigger-label" class="sns-model-trigger-label">默认</span>
+          </button>
+          <textarea id="sns-input" class="line-input sns-input" rows="1" placeholder="发消息… / 选技能" autocomplete="off"></textarea>
           <button type="submit" id="btn-sns-send" class="sns-send-btn">发送</button>
         </form>
       </div>

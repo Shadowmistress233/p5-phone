@@ -1364,6 +1364,10 @@ export function createAIClient({ onStoreUpdate }) {
       return t3Request("POST", "/t3/send", payload);
     },
 
+    listT3Skills(contactId = "futaba") {
+      return t3Request("GET", `/t3/skills?contactId=${encodeURIComponent(contactId)}`);
+    },
+
     chatStream({ systemPrompt, messages, sessionId, contactId, threadId, newThread = false, model, onDelta }) {
       const requestId = `cs-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`;
       const cleanSession = normalizeSessionId(sessionId);

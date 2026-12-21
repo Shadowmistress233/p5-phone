@@ -274,6 +274,19 @@ let isSnsDispatching = false;
 let snsPollTimer = null;
 let snsRunClockTimer = null;
 let snsPollInFlight = false;
+let snsSkillsByContact = {};
+let snsSkillPickerState = null; // { trigger, start, end, query, items, selectedIdx }
+let isSnsModelPopoverOpen = false;
+let snsPendingQuote = null; // { msgId, role, senderName, text }
+
+const FALLBACK_SNS_SKILLS = [
+  { name: "grill", description: "分轮追问计划、决定或想法，先把关键未知暴露出来", scope: "project" },
+  { name: "de-slop", description: "给做好的界面去 AI 味、截图复查并做减法", scope: "project" },
+  { name: "prove-it", description: "拿真实测试与运行证据验收，而不是口头说做好了", scope: "project" },
+  { name: "self-review", description: "派独立只读子代理对照 AGENTS.md 与 DESIGN.md 自审", scope: "project" },
+  { name: "tidy", description: "整理项目、去重规矩、清死代码与瘦身", scope: "project" },
+  { name: "architect", description: "比较两三套技术选型与部署方案并给出推荐", scope: "project" }
+];
 let snsContactsLoadedFromBridge = false;
 let snsContactModalMode = null; // null | "add" | "edit"
 let snsEditingContactId = null;
@@ -2966,11 +2979,323 @@ function autoResizeSnsInput(el) {
   el.style.overflowY = el.scrollHeight > maxH ? "auto" : "hidden";
 }
 
+function closeSnsComposerPopovers() {
+  snsSkillPickerState = null;
+  isSnsModelPopoverOpen = false;
+  const skillPop = document.getElementById("sns-skill-popover");
+  const modelPop = document.getElementById("sns-model-popover");
+  const modelBtn = document.getElementById("btn-sns-model-switch");
+  if (skillPop) skillPop.classList.add("is-hidden");
+  if (modelPop) modelPop.classList.add("is-hidden");
+  if (modelBtn) {
+    modelBtn.classList.remove("is-open");
+    modelBtn.setAttribute("aria-expanded", "false");
+  }
+}
+
 function closeSnsOverlays() {
   isSnsSidebarOpen = false;
   isSnsMemoryOpen = false;
   snsContactModalMode = null;
   snsEditingContactId = null;
+  closeSnsComposerPopovers();
+}
+
+function formatModelDisplay(modelId) {
+  const raw = String(modelId || "").trim();
+  const known = {
+    "t3/default": { short: "默认", title: "项目默认", sub: "t3/default" },
+    "t3/antigravity/gemini-helium": { short: "Helium", title: "Gemini Helium", sub: "antigravity" },
+    "t3/antigravity/gemini-4-neon": { short: "Neon", title: "Gemini Neon", sub: "antigravity" },
+    "t3/antigravity/gemini-4-hydrogen": { short: "Hydrogen", title: "Gemini Hydrogen", sub: "antigravity" },
+    "t3/codex/gpt-6.2-sol": { short: "Sol", title: "GPT-6.2 Sol", sub: "codex" },
+    "t3/claudeAgent/claude-sonnet-5-5": { short: "Sonnet", title: "Claude Sonnet 5.5", sub: "claudeAgent" }
+  };
+  if (known[raw]) return known[raw];
+  if (!raw) return { short: "默认", title: "默认模型", sub: "" };
+  const parts = raw.split("/").filter(Boolean);
+  const last = parts[parts.length - 1] || raw;
+  const short = last.replace(/^gemini-(?:4-)?/i, "").replace(/^claude-/i, "").slice(0, 10);
+  const providerSub = parts.length >= 3 && parts[0] === "t3" ? parts[1] : (parts.length > 1 ? parts[0] : "");
+  return { short: short || last.slice(0, 10), title: last, sub: providerSub || raw };
+}
+
+function getEffectiveActiveModelId() {
+  const activeContact = getActiveContact();
+  const activeProfile = getActiveAIProfile();
+  const useT3 = !activeContact.isNavi || canUseT3Bridge();
+  if (useT3) {
+    const cm = String(activeContact.model || "").trim();
+    if (activeContact.isNavi && (!cm || cm === "t3/default") && isT3ModelId(activeProfile?.model)) {
+      return activeProfile.model;
+    }
+    return cm || activeProfile?.model || "t3/default";
+  }
+  return String(activeProfile?.model || "").trim();
+}
+
+function renderSnsModelTrigger() {
+  const labelEl = document.getElementById("sns-model-trigger-label");
+  const btn = document.getElementById("btn-sns-model-switch");
+  const info = formatModelDisplay(getEffectiveActiveModelId());
+  if (labelEl) labelEl.textContent = info.short;
+  if (btn) {
+    btn.classList.toggle("is-open", isSnsModelPopoverOpen);
+    btn.setAttribute("aria-expanded", String(isSnsModelPopoverOpen));
+    btn.title = `当前模型：${info.title}`;
+  }
+}
+
+function renderSnsModelPopover() {
+  const pop = document.getElementById("sns-model-popover");
+  if (!pop) return;
+  if (!isSnsModelPopoverOpen) {
+    pop.classList.add("is-hidden");
+    return;
+  }
+  const activeContact = getActiveContact();
+  const activeProfile = getActiveAIProfile();
+  const useT3 = !activeContact.isNavi || canUseT3Bridge();
+  const currentId = getEffectiveActiveModelId();
+  const candidates = useT3
+    ? [...new Set([...(snsAvailableT3Models || DEFAULT_T3_MODEL_LIST), currentId].filter(Boolean))]
+    : [...new Set([...(activeProfile?.cachedModels || []), currentId].filter(Boolean))];
+
+  pop.innerHTML = `<div class="sns-popover-head">切换模型 · ${escapeHtml(activeContact.name)}</div>`;
+  if (candidates.length === 0) {
+    pop.innerHTML += `<div class="sns-threads-empty">请先在接口设置中检测可用模型</div>`;
+  } else {
+    for (const modelId of candidates) {
+      const info = formatModelDisplay(modelId);
+      const isCurrent = modelId === currentId;
+      const btn = document.createElement("button");
+      btn.type = "button";
+      btn.className = `sns-popover-item${isCurrent ? " is-active" : ""}`;
+      btn.setAttribute("role", "option");
+      btn.setAttribute("aria-selected", String(isCurrent));
+      btn.innerHTML = `
+        <span class="sns-popover-row">
+          <span class="sns-popover-name">${escapeHtml(info.title)}</span>
+          ${isCurrent ? '<span class="sns-popover-tag">当前</span>' : ""}
+        </span>
+        <span class="sns-popover-desc">${escapeHtml(info.sub)}</span>
+      `;
+      btn.addEventListener("click", () => {
+        selectSnsModelFromPopover(modelId);
+      });
+      pop.appendChild(btn);
+    }
+  }
+  pop.classList.remove("is-hidden");
+}
+
+async function selectSnsModelFromPopover(modelId) {
+  const activeContact = getActiveContact();
+  const activeProfile = getActiveAIProfile();
+  const useT3 = !activeContact.isNavi || canUseT3Bridge();
+  const info = formatModelDisplay(modelId);
+  closeSnsComposerPopovers();
+  haptic("selection");
+
+  if (useT3) {
+    activeContact.model = modelId;
+    saveSnsContactsCache();
+    renderSnsModelTrigger();
+    if (isSnsSidebarOpen) renderSnsThreadsDrawer();
+    showToast("切换模型", info.short);
+    if (canUseT3Bridge()) {
+      const res = await aiClient.updateT3Contact(activeContact.id, { model: modelId });
+      if (res?.ok && Array.isArray(res.data?.contacts)) {
+        snsContacts = res.data.contacts;
+        saveSnsContactsCache();
+        renderSnsModelTrigger();
+      }
+    }
+    return;
+  }
+
+  if (activeProfile) {
+    await aiClient.saveProfile({ id: activeProfile.id, model: modelId, activate: true });
+    renderSnsModelTrigger();
+    showToast("切换模型", info.short);
+  }
+}
+
+async function ensureSkillsLoadedForContact(contactId) {
+  if (!contactId || !canUseT3Bridge()) return;
+  const res = await aiClient.listT3Skills(contactId);
+  if (res?.ok && Array.isArray(res.data?.skills)) {
+    snsSkillsByContact[contactId] = res.data.skills;
+    if (snsSkillPickerState && contactId === activeContactId) {
+      const inputEl = document.getElementById("sns-input");
+      if (inputEl) updateSkillPickerFromInput(inputEl);
+    }
+  }
+}
+
+function getSkillsForActiveContact() {
+  const cached = snsSkillsByContact[activeContactId];
+  if (Array.isArray(cached) && cached.length > 0) return cached;
+  return FALLBACK_SNS_SKILLS;
+}
+
+function updateSkillPickerFromInput(inputEl) {
+  const pop = document.getElementById("sns-skill-popover");
+  if (!pop || !inputEl) return;
+  const val = String(inputEl.value || "");
+  const pos = typeof inputEl.selectionStart === "number" ? inputEl.selectionStart : val.length;
+  const before = val.slice(0, pos);
+  const match = before.match(/(?:^|\s)([/$])([a-zA-Z0-9_-]*)$/);
+  if (!match) {
+    snsSkillPickerState = null;
+    pop.classList.add("is-hidden");
+    return;
+  }
+
+  const trigger = match[1];
+  const query = match[2] || "";
+  const tokenStart = pos - query.length - 1;
+  if (!snsSkillsByContact[activeContactId] && canUseT3Bridge()) {
+    ensureSkillsLoadedForContact(activeContactId);
+  }
+  const qLower = query.toLowerCase();
+  const filtered = getSkillsForActiveContact().filter((sk) => {
+    if (!qLower) return true;
+    return sk.name.toLowerCase().includes(qLower) || String(sk.description || "").toLowerCase().includes(qLower);
+  });
+
+  if (filtered.length === 0) {
+    snsSkillPickerState = null;
+    pop.classList.add("is-hidden");
+    return;
+  }
+
+  if (isSnsModelPopoverOpen) {
+    isSnsModelPopoverOpen = false;
+    document.getElementById("sns-model-popover")?.classList.add("is-hidden");
+    renderSnsModelTrigger();
+  }
+
+  const prevIdx = snsSkillPickerState?.selectedIdx || 0;
+  snsSkillPickerState = {
+    trigger,
+    start: tokenStart,
+    end: pos,
+    query,
+    items: filtered,
+    selectedIdx: Math.min(prevIdx, filtered.length - 1)
+  };
+  renderSnsSkillPopover();
+}
+
+function renderSnsSkillPopover() {
+  const pop = document.getElementById("sns-skill-popover");
+  if (!pop || !snsSkillPickerState) {
+    if (pop) pop.classList.add("is-hidden");
+    return;
+  }
+  const { trigger, items, selectedIdx } = snsSkillPickerState;
+  pop.innerHTML = `<div class="sns-popover-head">技能 · 点选插入（${escapeHtml(trigger)}）</div>`;
+  items.forEach((sk, idx) => {
+    const btn = document.createElement("button");
+    btn.type = "button";
+    btn.className = `sns-popover-item${idx === selectedIdx ? " is-active" : ""}`;
+    btn.setAttribute("role", "option");
+    btn.setAttribute("aria-selected", String(idx === selectedIdx));
+    btn.innerHTML = `
+      <span class="sns-popover-row">
+        <span class="sns-popover-name">${escapeHtml(`${trigger}${sk.name}`)}</span>
+        ${sk.scope === "project" ? '<span class="sns-popover-tag">项目</span>' : ""}
+      </span>
+      ${sk.description ? `<span class="sns-popover-desc">${escapeHtml(sk.description)}</span>` : ""}
+    `;
+    btn.addEventListener("click", () => {
+      applySelectedSkill(sk);
+    });
+    pop.appendChild(btn);
+  });
+  pop.classList.remove("is-hidden");
+}
+
+function applySelectedSkill(skill) {
+  const inputEl = document.getElementById("sns-input");
+  if (!inputEl || !snsSkillPickerState || !skill) return;
+  const { trigger, start, end } = snsSkillPickerState;
+  const val = String(inputEl.value || "");
+  const insert = `${trigger}${skill.name} `;
+  inputEl.value = val.slice(0, start) + insert + val.slice(end);
+  const nextPos = start + insert.length;
+  snsSkillPickerState = null;
+  document.getElementById("sns-skill-popover")?.classList.add("is-hidden");
+  autoResizeSnsInput(inputEl);
+  inputEl.focus();
+  try { inputEl.setSelectionRange(nextPos, nextPos); } catch {}
+  haptic("selection");
+}
+
+function renderSnsQuoteBar() {
+  const bar = document.getElementById("sns-quote-bar");
+  const senderEl = document.getElementById("sns-quote-sender");
+  const previewEl = document.getElementById("sns-quote-preview");
+  if (!bar) return;
+  if (!snsPendingQuote) {
+    bar.classList.add("is-hidden");
+    return;
+  }
+  if (senderEl) senderEl.textContent = `引用 ${snsPendingQuote.senderName}`;
+  if (previewEl) previewEl.textContent = snsPendingQuote.text;
+  bar.classList.remove("is-hidden");
+}
+
+function setSnsPendingQuote({ msgId, role, senderName, rawText, bubbleEl = null }) {
+  let picked = "";
+  try {
+    const sel = window.getSelection?.();
+    const selStr = sel ? String(sel.toString() || "").trim() : "";
+    if (selStr && (!bubbleEl || (sel.anchorNode && bubbleEl.contains(sel.anchorNode)))) {
+      picked = selStr;
+    }
+  } catch {}
+  const cleaned = String(picked || rawText || "")
+    .replace(/\[([^\]\n]+)\]\((?:file:\/\/|\/|https?:\/\/)[^)\s]+\)/g, "$1")
+    .replace(/[`*_#]+/g, "")
+    .replace(/\s+/g, " ")
+    .trim()
+    .slice(0, 260);
+  if (!cleaned) return;
+  snsPendingQuote = {
+    msgId: msgId || "",
+    role: role || "assistant",
+    senderName: senderName || getActiveContact().name,
+    text: cleaned
+  };
+  closeSnsComposerPopovers();
+  renderSnsQuoteBar();
+  haptic("selection");
+  const inputEl = document.getElementById("sns-input");
+  if (inputEl) inputEl.focus();
+}
+
+function formatQuotedOutgoingMessage(userText, quote) {
+  if (!quote?.text) return userText;
+  const safeQuote = String(quote.text).replace(/\r?\n/g, " ").trim().slice(0, 260);
+  return `> 引用 ${quote.senderName || "对话"}：\n> ${safeQuote}\n\n${userText}`;
+}
+
+function parseQuotedUserMessage(rawText) {
+  const src = String(rawText || "");
+  const m = src.match(/^>\s*引用\s+([^\n：:]+)[：:]\s*\n((?:>\s?.*\n?)+)\n+([\s\S]+)$/);
+  if (!m) return { content: src, quote: null };
+  const senderName = m[1].trim();
+  const quoteText = m[2]
+    .split("\n")
+    .map((line) => line.replace(/^>\s?/, "").trim())
+    .filter(Boolean)
+    .join(" ")
+    .trim();
+  const content = m[3].trim();
+  if (!quoteText || !content) return { content: src, quote: null };
+  return { content, quote: { senderName, text: quoteText } };
 }
 
 function openSnsSidebar(forceState) {
@@ -3020,11 +3345,14 @@ function convertRemoteMessagesToBubbles(remoteMessages, isNavi) {
     if (!raw) continue;
     if (m.role === "user") {
       lastAiRunId = null;
+      const stripped = isNavi ? stripBridgePromptPrefix(raw) : raw;
+      const qParsed = parseQuotedUserMessage(stripped);
       out.push({
         id: `rm-u-${m.runId || i}-${i}`,
         role: "user",
         runId: m.runId || null,
-        content: isNavi ? stripBridgePromptPrefix(raw) : raw,
+        content: qParsed.content,
+        ...(qParsed.quote ? { quote: qParsed.quote } : {}),
         time: ""
       });
     } else if (m.role === "assistant") {
@@ -3106,6 +3434,7 @@ function mergeRemoteBubblesWithLocal(existingThread, remoteBubbles, keepOptimist
         id: pending.pendingUserMsgId || `u-opt-${pending.startedAt || Date.now()}`,
         role: "user",
         content: targetText,
+        ...(pending.pendingUserQuote ? { quote: pending.pendingUserQuote } : {}),
         time: pending.userTime || ""
       });
     }
@@ -3447,6 +3776,7 @@ async function openRemoteT3Thread(contact, remoteThread) {
 
   // Instant optimistic switch: close drawer and show cached messages or a crisp loading indicator immediately.
   activeContactId = contact.id;
+  snsPendingQuote = null;
   snsThreadStore.activeThreadId = existing.id;
   snsSyncingThreadId = remoteThread.threadId;
   saveSnsContactsCache();
@@ -3508,12 +3838,15 @@ async function openRemoteT3Thread(contact, remoteThread) {
 function selectSnsContact(contactId, { openChatsTab = true } = {}) {
   if (!snsContacts.some((c) => c.id === contactId)) return;
   activeContactId = contactId;
+  snsPendingQuote = null;
+  closeSnsComposerPopovers();
   saveSnsContactsCache();
   const target = getActiveSnsThread();
   snsThreadStore.activeThreadId = target.id;
   saveSnsThreads(snsThreadStore);
   if (openChatsTab) snsSidebarTab = "chats";
   refreshRemoteThreadsForContact(contactId);
+  ensureSkillsLoadedForContact(contactId);
   haptic("selection");
   renderSns(true);
 }
@@ -3954,6 +4287,8 @@ function renderSnsMemoryDrawer() {
 
 function startNewSnsThread() {
   const contact = getActiveContact();
+  snsPendingQuote = null;
+  closeSnsComposerPopovers();
   const prev = getActiveSnsThread();
   if (prev && (prev.messages || []).length > 0) {
     prev.digest = deriveThreadDigest(prev);
@@ -4602,11 +4937,35 @@ function buildAiTurnElement({ lines, time, isError, isThinking, showAvatar = tru
     turn.appendChild(chipRow);
   }
 
-  if (time) {
-    const ts = document.createElement("div");
-    ts.className = "sns-time-below";
-    ts.textContent = time;
-    turn.appendChild(ts);
+  const rawQuoteSource = lines.join("\n").trim();
+  const showQuoteAction = !isError && !isThinking && Boolean(rawQuoteSource) && Boolean(msgId);
+  if (time || showQuoteAction) {
+    const meta = document.createElement("div");
+    meta.className = "sns-msg-meta";
+    if (time) {
+      const ts = document.createElement("span");
+      ts.className = "sns-time-below";
+      ts.textContent = time;
+      meta.appendChild(ts);
+    }
+    if (showQuoteAction) {
+      const qBtn = document.createElement("button");
+      qBtn.type = "button";
+      qBtn.className = "sns-quote-btn";
+      qBtn.setAttribute("aria-label", "引用此消息");
+      qBtn.innerHTML = `<svg viewBox="0 0 256 256" aria-hidden="true"><path fill="currentColor" d="M232,200a8,8,0,0,1-16,0,88.1,88.1,0,0,0-88-88H51.31l34.35,34.34a8,8,0,0,1-11.32,11.32l-48-48a8,8,0,0,1,0-11.32l48-48A8,8,0,0,1,85.66,61.66L51.31,96H128A104.11,104.11,0,0,1,232,200Z"/></svg><span>引用</span>`;
+      qBtn.addEventListener("click", () => {
+        setSnsPendingQuote({
+          msgId,
+          role: "assistant",
+          senderName: getActiveContact().name,
+          rawText: rawQuoteSource,
+          bubbleEl: turn
+        });
+      });
+      meta.appendChild(qBtn);
+    }
+    turn.appendChild(meta);
   }
 
   return turn;
@@ -4768,12 +5127,27 @@ function renderSns(scrollToBottom = false) {
         const turn = document.createElement("article");
         turn.className = "sns-turn sns-turn-user";
         const isNewSpeaker = prevRole !== "user";
+        const quoteHtml = msg.quote?.text
+          ? `<div class="sns-bubble-quote"><span class="sns-bubble-quote-sender">${escapeHtml(msg.quote.senderName || "引用")}</span><span class="sns-bubble-quote-text">${escapeHtml(msg.quote.text)}</span></div>`
+          : "";
         turn.innerHTML = `
           <div class="sns-row-user${isNewSpeaker ? " has-tail" : ""}">
-            <div class="sns-bubble-user">${escapeHtml(msg.content)}</div>
+            <div class="sns-bubble-user">${quoteHtml}${escapeHtml(msg.content)}</div>
           </div>
-          ${msg.time ? `<div class="sns-time-below">${escapeHtml(msg.time)}</div>` : ""}
+          <div class="sns-msg-meta">
+            <button type="button" class="sns-quote-btn" aria-label="引用此消息"><svg viewBox="0 0 256 256" aria-hidden="true"><path fill="currentColor" d="M232,200a8,8,0,0,1-16,0,88.1,88.1,0,0,0-88-88H51.31l34.35,34.34a8,8,0,0,1-11.32,11.32l-48-48a8,8,0,0,1,0-11.32l48-48A8,8,0,0,1,85.66,61.66L51.31,96H128A104.11,104.11,0,0,1,232,200Z"/></svg><span>引用</span></button>
+            ${msg.time ? `<span class="sns-time-below">${escapeHtml(msg.time)}</span>` : ""}
+          </div>
         `;
+        turn.querySelector(".sns-quote-btn")?.addEventListener("click", () => {
+          setSnsPendingQuote({
+            msgId: msg.id,
+            role: "user",
+            senderName: "我",
+            rawText: msg.content,
+            bubbleEl: turn
+          });
+        });
         list.appendChild(turn);
       } else {
         const showAvatar = prevRole !== "assistant";
@@ -4816,6 +5190,8 @@ function renderSns(scrollToBottom = false) {
       list.scrollTop = list.scrollHeight;
     });
   }
+  renderSnsModelTrigger();
+  renderSnsQuoteBar();
   ensureT3RunPolling();
 }
 
@@ -4877,11 +5253,17 @@ async function sendSnsMessage(rawText, options = {}) {
   const timeStr = formatBeijingHHMM(bjNow);
   const activeThread = getActiveSnsThread();
   const activeContact = getActiveContact();
+  const activeQuote = snsPendingQuote ? { senderName: snsPendingQuote.senderName, text: snsPendingQuote.text } : null;
+  snsPendingQuote = null;
+  closeSnsComposerPopovers();
+  renderSnsQuoteBar();
+
   const userMsgId = `u-${Date.now().toString(36)}`;
   activeThread.messages.push({
     id: userMsgId,
     role: "user",
     content: text,
+    ...(activeQuote ? { quote: activeQuote } : {}),
     time: timeStr
   });
   persistActiveSnsThread();
@@ -4889,10 +5271,11 @@ async function sendSnsMessage(rawText, options = {}) {
   const snapshot = buildSnsContextSnapshot();
   const systemPrompt = activeContact.isNavi ? buildNaviSystemPrompt(snapshot) : "";
   const bounded = buildBoundedContextMessages(activeThread.messages);
-  if (options.apiContent && bounded.messages.length > 0) {
+  const outgoingUserText = formatQuotedOutgoingMessage(options.apiContent || text, activeQuote);
+  if (bounded.messages.length > 0 && (options.apiContent || activeQuote)) {
     bounded.messages[bounded.messages.length - 1] = {
       role: "user",
-      content: options.apiContent
+      content: outgoingUserText
     };
   }
   const useT3 = !activeContact.isNavi || canUseT3Bridge();
@@ -4920,6 +5303,7 @@ async function sendSnsMessage(rawText, options = {}) {
       waitingForInput: false,
       reviewVisual: Boolean(options.reviewVisual),
       pendingUserText: text,
+      pendingUserQuote: activeQuote,
       pendingUserMsgId: userMsgId,
       userTime: timeStr,
       sawRun: false
@@ -5104,7 +5488,12 @@ function triggerNaviPhaseReview(focusTitle = "") {
    ========================================================================== */
 function switchView(viewName) {
   currentView = viewName;
-  if (viewName !== "sns") stopT3RunPolling();
+  if (viewName !== "sns") {
+    stopT3RunPolling();
+    closeSnsComposerPopovers();
+  } else if (!snsSkillsByContact[activeContactId] && canUseT3Bridge()) {
+    ensureSkillsLoadedForContact(activeContactId);
+  }
   const appEl = document.getElementById("app");
   appEl?.classList.toggle("is-sns", viewName === "sns");
   appEl?.classList.toggle("is-map", viewName === "map");
@@ -5833,14 +6222,70 @@ function bindEvents() {
 
   const snsInputEl = document.getElementById("sns-input");
   if (snsInputEl) {
-    snsInputEl.addEventListener("input", () => autoResizeSnsInput(snsInputEl));
+    snsInputEl.addEventListener("input", () => {
+      autoResizeSnsInput(snsInputEl);
+      updateSkillPickerFromInput(snsInputEl);
+    });
+    snsInputEl.addEventListener("click", () => {
+      updateSkillPickerFromInput(snsInputEl);
+    });
     snsInputEl.addEventListener("keydown", (ev) => {
+      if (snsSkillPickerState && snsSkillPickerState.items.length > 0) {
+        if (ev.key === "ArrowDown") {
+          ev.preventDefault();
+          snsSkillPickerState.selectedIdx = (snsSkillPickerState.selectedIdx + 1) % snsSkillPickerState.items.length;
+          renderSnsSkillPopover();
+          return;
+        }
+        if (ev.key === "ArrowUp") {
+          ev.preventDefault();
+          snsSkillPickerState.selectedIdx = (snsSkillPickerState.selectedIdx - 1 + snsSkillPickerState.items.length) % snsSkillPickerState.items.length;
+          renderSnsSkillPopover();
+          return;
+        }
+        if ((ev.key === "Enter" || ev.key === "Tab") && !ev.isComposing) {
+          ev.preventDefault();
+          applySelectedSkill(snsSkillPickerState.items[snsSkillPickerState.selectedIdx]);
+          return;
+        }
+        if (ev.key === "Escape") {
+          ev.preventDefault();
+          closeSnsComposerPopovers();
+          return;
+        }
+      }
       if (ev.key === "Enter" && !ev.shiftKey && !ev.isComposing && !("ontouchstart" in window)) {
         ev.preventDefault();
         document.getElementById("sns-composer-form")?.requestSubmit();
       }
     });
   }
+
+  document.getElementById("btn-sns-model-switch")?.addEventListener("click", () => {
+    haptic("selection");
+    const nextOpen = !isSnsModelPopoverOpen;
+    closeSnsComposerPopovers();
+    isSnsModelPopoverOpen = nextOpen;
+    renderSnsModelTrigger();
+    renderSnsModelPopover();
+    if (isSnsModelPopoverOpen && !snsContactsLoadedFromBridge && canUseT3Bridge()) {
+      syncSnsContactsFromBridge().then(() => {
+        if (isSnsModelPopoverOpen) renderSnsModelPopover();
+      });
+    }
+  });
+
+  document.getElementById("btn-sns-quote-clear")?.addEventListener("click", () => {
+    snsPendingQuote = null;
+    renderSnsQuoteBar();
+    haptic("light");
+  });
+
+  document.getElementById("sns-messages")?.addEventListener("click", (ev) => {
+    if (!ev.target.closest(".sns-quote-btn")) {
+      closeSnsComposerPopovers();
+    }
+  });
 
   document.getElementById("sns-composer-form").addEventListener("submit", (ev) => {
     ev.preventDefault();
