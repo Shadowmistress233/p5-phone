@@ -35,6 +35,7 @@ const T3_BASE_DIR = (process.env.NAVI_BRIDGE_T3_BASE_DIR || "").trim();
 const T3_FIXED_THREAD_ID = (process.env.NAVI_BRIDGE_T3_THREAD_ID || "").trim();
 const T3_STATE_FILE = process.env.NAVI_BRIDGE_T3_STATE_FILE || path.join(CONFIG_DIR, "t3-threads.json");
 const T3_CONTACTS_FILE = process.env.NAVI_BRIDGE_T3_CONTACTS_FILE || path.join(CONFIG_DIR, "contacts.json");
+const T3_HIDDEN_THREADS_FILE = process.env.NAVI_BRIDGE_T3_HIDDEN_FILE || path.join(CONFIG_DIR, "hidden-threads.json");
 const T3_BROWSE_ROOTS = resolveBrowseRoots(process.env.NAVI_BRIDGE_T3_BROWSE_ROOTS);
 const BRIDGE_ENV_NAME = (process.env.NAVI_BRIDGE_ENV_NAME || os.hostname().replace(/\.local$/i, "") || "Mac").trim();
 const MAX_CLI_OUTPUT_BYTES = 4 * 1024 * 1024;
@@ -1189,6 +1190,41 @@ function listSkillsForProject(projectPath) {
   });
 }
 
+function loadHiddenThreadIds() {
+  try {
+    if (!fs.existsSync(T3_HIDDEN_THREADS_FILE)) return new Set();
+    const parsed = JSON.parse(fs.readFileSync(T3_HIDDEN_THREADS_FILE, "utf8"));
+    const list = Array.isArray(parsed?.hiddenThreadIds) ? parsed.hiddenThreadIds : [];
+    return new Set(list.map((id) => String(id || "").trim()).filter(Boolean));
+  } catch {
+    return new Set();
+  }
+}
+
+function hideT3ThreadId(threadId) {
+  const clean = String(threadId || "").trim();
+  if (!clean) return;
+  const set = loadHiddenThreadIds();
+  if (!set.has(clean)) {
+    set.add(clean);
+    atomicWriteJson(T3_HIDDEN_THREADS_FILE, {
+      version: 1,
+      hiddenThreadIds: [...set].slice(-500),
+      updatedAt: new Date().toISOString()
+    });
+  }
+  updateT3State((state) => {
+    let changed = false;
+    for (const [k, entry] of Object.entries(state.sessions || {})) {
+      if (entry?.threadId === clean) {
+        delete state.sessions[k];
+        changed = true;
+      }
+    }
+    return changed;
+  });
+}
+
 function normalizeThreadSummary(t) {
   return {
     threadId: String(t?.threadId || ""),
@@ -1613,12 +1649,11 @@ async function runT3({
 
   const startAndPersist = async () => {
     const { prompt, systemHash } = buildT3Prompt(messages, { isNewThread: true, isNaviContact });
-    const title = isNaviContact && sessionKey === "default"
-      ? "P5 Navi"
-      : deriveNewThreadTitle(messages, contactName);
+    const title = deriveNewThreadTitle(messages, contactName);
     // Omit --wait so we capture and persist threadId immediately before waiting via `show`.
     const runStart = (useProvider, useModel, useOptions) => execT3("start", [
       "--title", title,
+      "--generate-title",
       ...buildT3ModelFlags(useProvider, useModel, useOptions),
       "--json",
       projectPath,
@@ -1938,11 +1973,10 @@ async function dispatchT3Async({
 
   const startAsync = async () => {
     const { prompt, systemHash } = buildT3Prompt(messages, { isNewThread: true, isNaviContact });
-    const title = isNaviContact && sessionKey === "default"
-      ? "P5 Navi"
-      : deriveNewThreadTitle(messages, contactName);
+    const title = deriveNewThreadTitle(messages, contactName);
     const runStart = (useProvider, useModel, useOptions) => execT3("start", [
       "--title", title,
+      "--generate-title",
       ...buildT3ModelFlags(useProvider, useModel, useOptions),
       "--json",
       projectPath,
@@ -2366,15 +2400,56 @@ const server = http.createServer(async (req, res) => {
           throw new Error("t3 thread list failed");
         }
         rememberProjectIdFromThreads(contact.projectPath, listRes.json);
+        const hiddenIds = loadHiddenThreadIds();
+        const visibleThreads = listRes.json.filter((t) => {
+          if (!t || typeof t !== "object") return false;
+          if (t.settled === true) return false;
+          const tid = String(t.threadId || "").trim();
+          return Boolean(tid) && !hiddenIds.has(tid);
+        });
         sendJson(200, {
           contactId: contact.id,
           projectPath: contact.projectPath,
-          threads: listRes.json.map(normalizeThreadSummary)
+          threads: visibleThreads.map(normalizeThreadSummary)
         });
         return;
       }
 
       const threadMatch = t3Route.match(/^\/t3\/threads\/([^/]+)$/);
+      if (req.method === "DELETE" && threadMatch) {
+        let threadId;
+        try {
+          threadId = validateSafeId(decodeURIComponent(threadMatch[1]), "t3 thread id");
+        } catch {
+          sendJson(400, { error: { message: "Invalid t3 thread id" } });
+          return;
+        }
+        const rawCid = url.searchParams.get("contactId") || "";
+        const cid = rawCid ? validateSafeId(rawCid, "contact id") : "";
+        const contact = getContactById(cid);
+        if (!contact) {
+          sendJson(404, { error: { message: "Contact not found" } });
+          return;
+        }
+        const knownProject = threadProjectCache.get(threadId);
+        let verified = knownProject === contact.projectPath;
+        if (!verified) {
+          const check = await verifyThreadInProject(threadId, contact.projectPath, {
+            signal: ac.signal,
+            timeoutMs: 15000
+          });
+          if (check.aborted) return;
+          verified = check.ok;
+        }
+        if (!verified) {
+          sendJson(403, { error: { message: "Requested thread id does not belong to this contact project" } });
+          return;
+        }
+        hideT3ThreadId(threadId);
+        sendJson(200, { ok: true, contactId: contact.id, threadId, hidden: true });
+        return;
+      }
+
       if (req.method === "GET" && threadMatch) {
         let threadId;
         try {
