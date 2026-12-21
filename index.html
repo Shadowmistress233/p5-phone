@@ -299,26 +299,36 @@
         <!-- Populated by app.js -->
       </main>
 
-      <!-- Minimal Messenger Composer (auto-growing multiline textarea + model switcher + / skill picker + quote bar) -->
+      <!-- T3-Style 2-Row P5 Composer (selection quote bar + multi-quote stack + full-width textarea + toolbar) -->
       <div class="sns-composer-wrap">
         <div id="sns-skill-popover" class="sns-composer-popover is-hidden" role="listbox" aria-label="选择技能"></div>
         <div id="sns-model-popover" class="sns-composer-popover is-hidden" role="listbox" aria-label="切换模型"></div>
 
-        <div id="sns-quote-bar" class="sns-quote-bar is-hidden" aria-live="polite">
-          <div class="sns-quote-bar-body">
-            <span id="sns-quote-sender" class="sns-quote-sender">引用</span>
-            <span id="sns-quote-preview" class="sns-quote-preview"></span>
-          </div>
-          <button type="button" id="btn-sns-quote-clear" class="sns-quote-clear" aria-label="取消引用">×</button>
+        <div id="sns-selection-bar" class="sns-selection-bar is-hidden" aria-live="polite">
+          <span id="sns-selection-preview" class="sns-selection-preview"></span>
+          <button type="button" id="btn-sns-add-selection-quote" class="sns-selection-add-btn">+ 引用这段</button>
         </div>
 
-        <form id="sns-composer-form" class="sns-composer-form">
-          <button type="button" id="btn-sns-model-switch" class="sns-model-trigger" aria-label="切换模型" aria-haspopup="listbox" aria-expanded="false">
-            <svg viewBox="0 0 256 256" aria-hidden="true"><path fill="currentColor" d="M223.68,66.15,135.68,18a15.88,15.88,0,0,0-15.36,0l-88,48.17a16,16,0,0,0-8.32,14v95.64a16,16,0,0,0,8.32,14l88,48.17a15.88,15.88,0,0,0,15.36,0l88-48.17a16,16,0,0,0,8.32-14V80.18A16,16,0,0,0,223.68,66.15ZM128,32l80.35,44L128,120,47.65,76ZM40,90l80,43.78v85.79L40,175.82Zm96,129.57V133.82L216,90v85.78Z"/></svg>
-            <span id="sns-model-trigger-label" class="sns-model-trigger-label">默认</span>
-          </button>
-          <textarea id="sns-input" class="line-input sns-input" rows="1" placeholder="发消息… / 选技能" autocomplete="off"></textarea>
-          <button type="submit" id="btn-sns-send" class="sns-send-btn">发送</button>
+        <div id="sns-quote-stack" class="sns-quote-stack is-hidden" aria-label="已引用片段"></div>
+
+        <form id="sns-composer-form" class="sns-composer-card">
+          <textarea id="sns-input" class="sns-input" rows="1" placeholder="发消息… 输入 / 选技能" autocomplete="off"></textarea>
+          <div class="sns-composer-toolbar">
+            <button type="button" id="btn-sns-skill-trigger" class="sns-tool-icon-btn" aria-label="插入技能">
+              <svg viewBox="0 0 256 256" aria-hidden="true"><path fill="currentColor" d="M224,128a8,8,0,0,1-8,8H136v80a8,8,0,0,1-16,0V136H40a8,8,0,0,1,0-16h80V40a8,8,0,0,1,16,0v80h80A8,8,0,0,1,224,128Z"/></svg>
+            </button>
+            <div class="sns-composer-toolbar-right">
+              <button type="button" id="btn-sns-model-switch" class="sns-model-pill" aria-label="切换模型" aria-haspopup="listbox" aria-expanded="false">
+                <svg class="sns-model-pill-ico" viewBox="0 0 256 256" aria-hidden="true"><path fill="currentColor" d="M223.68,66.15,135.68,18a15.88,15.88,0,0,0-15.36,0l-88,48.17a16,16,0,0,0-8.32,14v95.64a16,16,0,0,0,8.32,14l88,48.17a15.88,15.88,0,0,0,15.36,0l88-48.17a16,16,0,0,0,8.32-14V80.18A16,16,0,0,0,223.68,66.15ZM128,32l80.35,44L128,120,47.65,76ZM40,90l80,43.78v85.79L40,175.82Zm96,129.57V133.82L216,90v85.78Z"/></svg>
+                <span id="sns-model-trigger-label" class="sns-model-trigger-label">默认</span>
+                <svg class="sns-model-pill-chev" viewBox="0 0 256 256" aria-hidden="true"><path fill="currentColor" d="M213.66,101.66l-80,80a8,8,0,0,1-11.32,0l-80-80A8,8,0,0,1,53.66,90.34L128,164.69l74.34-74.35a8,8,0,0,1,11.32,11.32Z"/></svg>
+              </button>
+              <button type="submit" id="btn-sns-send" class="sns-send-circle" aria-label="发送">
+                <svg class="sns-send-ico-arrow" viewBox="0 0 256 256" aria-hidden="true"><path fill="currentColor" d="M205.66,117.66a8,8,0,0,1-11.32,0L136,59.31V216a8,8,0,0,1-16,0V59.31L61.66,117.66a8,8,0,0,1-11.32-11.32l72-72a8,8,0,0,1,11.32,0l72,72A8,8,0,0,1,205.66,117.66Z"/></svg>
+                <svg class="sns-send-ico-stop" viewBox="0 0 256 256" aria-hidden="true"><rect x="64" y="64" width="128" height="128" rx="14" fill="currentColor"/></svg>
+              </button>
+            </div>
+          </div>
         </form>
       </div>
 
