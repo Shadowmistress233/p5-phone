@@ -48,17 +48,17 @@
         </div>
       </header>
 
-      <!-- P5R Original Flat-Ink Mission Banner (faithful to P5R student-life objective strokes) -->
+      <!-- P5R Original Flat-Ink Mission Banner (faithful to P5R student-life objective strokes, OLED-legible contrast) -->
       <button type="button" id="today-mission-brush" class="today-mission-brush" aria-label="当前主线目标">
         <span class="brush-stroke-row brush-stroke-top">
           <svg class="brush-stroke-svg" viewBox="0 0 360 44" preserveAspectRatio="none" aria-hidden="true">
-            <path d="M5,3 L346,5 L342,9 L355,11 L349,17 L357,21 L347,26 L353,33 L344,39 L10,41 L14,35 L3,31 L9,24 L2,17 L11,11 Z" fill="#171720"/>
+            <path d="M5,3 L346,5 L342,9 L355,11 L349,17 L357,21 L347,26 L353,33 L344,39 L10,41 L14,35 L3,31 L9,24 L2,17 L11,11 Z" fill="#2F2F42"/>
           </svg>
           <span class="brush-stroke-text"><span class="brush-bracket">『</span><span id="mission-main-text">认真地度过学生生活</span><span class="brush-bracket">』</span></span>
         </span>
         <span class="brush-stroke-row brush-stroke-sub">
           <svg class="brush-stroke-svg" viewBox="0 0 340 40" preserveAspectRatio="none" aria-hidden="true">
-            <path d="M8,3 L332,2 L326,8 L338,12 L331,19 L336,26 L325,31 L330,36 L12,38 L4,32 L11,25 L3,18 L12,11 Z" fill="#14141C"/>
+            <path d="M8,3 L332,2 L326,8 L338,12 L331,19 L336,26 L325,31 L330,36 L12,38 L4,32 L11,25 L3,18 L12,11 Z" fill="#232333"/>
           </svg>
           <span id="mission-sub-text" class="brush-stroke-sub-text">挑一件小事推进，然后安心放松</span>
         </span>
@@ -269,15 +269,28 @@
         </button>
       </div>
 
-      <!-- T3-Style 2-Row P5 Composer (multi-quote stack + full-width textarea + toolbar) -->
+      <!-- T3-Style 2-Row P5 Composer (compact inline quote chips + floating annotation card + toolbar) -->
       <div class="sns-composer-wrap">
         <div id="sns-skill-popover" class="sns-composer-popover is-hidden" role="listbox" aria-label="选择技能"></div>
         <div id="sns-model-popover" class="sns-composer-popover is-hidden" role="listbox" aria-label="切换模型"></div>
 
-        <div id="sns-quote-stack" class="sns-quote-stack is-hidden" aria-label="已引用片段"></div>
+        <!-- Compact T3-Style Floating Quote Annotation Card -->
+        <div id="sns-quote-anno-popover" class="sns-anno-popover is-hidden" role="dialog" aria-label="添加批注">
+          <div id="sns-anno-quote-preview" class="sns-anno-quote"></div>
+          <textarea id="sns-anno-input" class="sns-anno-input" rows="2" placeholder="添加批注（可选）…" autocomplete="off"></textarea>
+          <div class="sns-anno-foot">
+            <button type="button" id="btn-sns-anno-remove" class="sns-anno-remove is-hidden">移除</button>
+            <div class="sns-anno-acts">
+              <button type="button" id="btn-sns-anno-cancel" class="sns-anno-cancel">取消</button>
+              <button type="button" id="btn-sns-anno-save" class="sns-anno-save">保存</button>
+              <button type="button" id="btn-sns-anno-send" class="sns-anno-send">发送</button>
+            </div>
+          </div>
+        </div>
 
         <form id="sns-composer-form" class="sns-composer-card">
           <textarea id="sns-input" class="sns-input" rows="1" placeholder="发消息… 输入 / 选技能" autocomplete="off"></textarea>
+          <div id="sns-quote-stack" class="sns-inline-quotes is-hidden" aria-label="已引用片段"></div>
           <div class="sns-composer-toolbar">
             <button type="button" id="btn-sns-skill-trigger" class="sns-tool-icon-btn" aria-label="插入技能">
               <svg viewBox="0 0 256 256" aria-hidden="true"><path fill="currentColor" d="M224,128a8,8,0,0,1-8,8H136v80a8,8,0,0,1-16,0V136H40a8,8,0,0,1,0-16h80V40a8,8,0,0,1,16,0v80h80A8,8,0,0,1,224,128Z"/></svg>
@@ -348,13 +361,10 @@
         </footer>
       </section>
 
-      <!-- Ephemeral Side Chat Sheet (quick follow-up on selected text without polluting main thread) -->
-      <section id="sns-sidechat-sheet" class="sns-sidechat-sheet" aria-hidden="true" aria-label="临时侧聊">
+      <!-- Ephemeral Side Chat Sheet (restrained T3-style quick follow-up) -->
+      <section id="sns-sidechat-sheet" class="sns-sidechat-sheet" aria-hidden="true" aria-label="侧聊">
         <div class="sns-sidechat-head">
-          <div class="sns-sidechat-head-left">
-            <span class="sns-sidechat-title">侧聊</span>
-            <span class="sns-sidechat-tag">临时 · 不留历史</span>
-          </div>
+          <span class="sns-sidechat-title">侧聊</span>
           <div class="sns-sidechat-head-right">
             <button type="button" id="btn-sns-sidechat-clear" class="sns-sidechat-clear">清空</button>
             <button type="button" id="btn-close-sns-sidechat" class="sns-close-btn" aria-label="关闭侧聊">×</button>
@@ -362,7 +372,7 @@
         </div>
 
         <div class="sns-sidechat-anchor">
-          <span id="sns-sidechat-quote-sender" class="sns-sidechat-anchor-sender">双叶</span>
+          <span class="sns-sidechat-anchor-mark" aria-hidden="true">❞</span>
           <span id="sns-sidechat-quote-text" class="sns-sidechat-anchor-text"></span>
         </div>
 

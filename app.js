@@ -283,6 +283,7 @@ let snsPendingQuotes = []; // [{ id, msgId, role, senderName, text, comment }]
 let snsSelectionDraft = null; // { senderName, text, rect }
 let snsSelectionTimer = null;
 let snsLastNativeSelectionActive = false;
+let snsQuoteAnnoDraft = null; // { mode: "add" | "edit", quoteId, msgId, role, senderName, text, comment }
 let isSnsSideChatOpen = false;
 let snsSideChatState = {
   quoteSender: "",
@@ -291,6 +292,17 @@ let snsSideChatState = {
   busy: false,
   streamCancel: null
 };
+const DAILY_MISSION_CACHE_KEY = "p5-phone-daily-mission-v1";
+let dailyMissionCache = (() => {
+  try {
+    const parsed = JSON.parse(localStorage.getItem(DAILY_MISSION_CACHE_KEY) || "null");
+    if (parsed && typeof parsed === "object" && /^\d{4}-\d{2}-\d{2}$/.test(String(parsed.dateKey || "")) && parsed.main) {
+      return parsed;
+    }
+  } catch {}
+  return null;
+})();
+let dailyMissionSyncInFlight = false;
 
 const FALLBACK_SNS_SKILLS = [
   { name: "grill", description: "分轮追问计划、决定或想法，先把关键未知暴露出来", scope: "project" },
@@ -1015,27 +1027,36 @@ function renderToday() {
     if (rulerEl) rulerEl.classList.add("is-hidden");
   }
 
-  // Hand-brushed P5 mission banner (main arc + concrete next step)
+  // Hand-brushed P5 mission banner (Futaba daily mission first, fallback to local arc + next step)
   const missionMainEl = document.getElementById("mission-main-text");
   const missionSubEl = document.getElementById("mission-sub-text");
   if (missionMainEl && missionSubEl) {
-    const activeCourses = getQuests().filter((q) => q.status !== "archived" && q.kind === "course");
-    const firstCourse = activeCourses[0];
-    const currentSlotItems = highlightSlotId ? getSlotItems(viewingDateKey, highlightSlotId) : [];
-    const nextUndone = currentSlotItems.find((it) => !it.done);
+    const futabaMission = dailyMissionCache && dailyMissionCache.dateKey === viewingDateKey && dailyMissionCache.main
+      ? dailyMissionCache
+      : null;
 
-    if (primaryPalace && computeDaysDiff(viewingDateKey, primaryPalace.targetDate) >= 0) {
-      missionMainEl.textContent = `备战 · ${primaryPalace.title}`;
+    if (futabaMission) {
+      missionMainEl.textContent = futabaMission.main;
+      missionSubEl.textContent = futabaMission.sub || "挑一件小事推进，然后安心放松";
     } else {
-      missionMainEl.textContent = "认真地度过学生生活";
-    }
+      const activeCourses = getQuests().filter((q) => q.status !== "archived" && q.kind === "course");
+      const firstCourse = activeCourses[0];
+      const currentSlotItems = highlightSlotId ? getSlotItems(viewingDateKey, highlightSlotId) : [];
+      const nextUndone = currentSlotItems.find((it) => !it.done);
 
-    if (nextUndone) {
-      missionSubEl.textContent = nextUndone.text;
-    } else if (firstCourse) {
-      missionSubEl.textContent = `推进 ${firstCourse.title}（${computeQuestPct(firstCourse)}%）`;
-    } else {
-      missionSubEl.textContent = "挑一件小事推进，然后安心放松";
+      if (primaryPalace && computeDaysDiff(viewingDateKey, primaryPalace.targetDate) >= 0) {
+        missionMainEl.textContent = `备战 · ${primaryPalace.title}`;
+      } else {
+        missionMainEl.textContent = "认真地度过学生生活";
+      }
+
+      if (nextUndone) {
+        missionSubEl.textContent = nextUndone.text;
+      } else if (firstCourse) {
+        missionSubEl.textContent = `推进 ${firstCourse.title}（${computeQuestPct(firstCourse)}%）`;
+      } else {
+        missionSubEl.textContent = "挑一件小事推进，然后安心放松";
+      }
     }
   }
 
@@ -2995,12 +3016,15 @@ function autoResizeSnsInput(el) {
 function closeSnsComposerPopovers() {
   snsSkillPickerState = null;
   isSnsModelPopoverOpen = false;
+  snsQuoteAnnoDraft = null;
   const skillPop = document.getElementById("sns-skill-popover");
   const modelPop = document.getElementById("sns-model-popover");
+  const annoPop = document.getElementById("sns-quote-anno-popover");
   const modelBtn = document.getElementById("btn-sns-model-switch");
   const skillBtn = document.getElementById("btn-sns-skill-trigger");
   if (skillPop) skillPop.classList.add("is-hidden");
   if (modelPop) modelPop.classList.add("is-hidden");
+  if (annoPop) annoPop.classList.add("is-hidden");
   if (modelBtn) {
     modelBtn.classList.remove("is-open");
     modelBtn.setAttribute("aria-expanded", "false");
@@ -3386,7 +3410,6 @@ function closeSnsSideChat() {
 
 function renderSnsSideChat(scrollToBottom = false) {
   const sheet = document.getElementById("sns-sidechat-sheet");
-  const senderEl = document.getElementById("sns-sidechat-quote-sender");
   const quoteEl = document.getElementById("sns-sidechat-quote-text");
   const list = document.getElementById("sns-sidechat-messages");
   const sendBtn = document.getElementById("btn-sns-sidechat-send");
@@ -3396,7 +3419,6 @@ function renderSnsSideChat(scrollToBottom = false) {
   sheet.setAttribute("aria-hidden", String(!isSnsSideChatOpen));
   if (!isSnsSideChatOpen) return;
 
-  if (senderEl) senderEl.textContent = snsSideChatState.quoteSender || getActiveContact().name;
   if (quoteEl) quoteEl.textContent = snsSideChatState.quoteText || "";
   if (sendBtn) {
     sendBtn.classList.toggle("is-stop", snsSideChatState.busy);
@@ -3507,6 +3529,76 @@ async function sendSnsSideChatMessage(rawText) {
   renderSnsSideChat(true);
 }
 
+function openSnsQuoteAnnoPopover(draft) {
+  closeSnsComposerPopovers();
+  snsQuoteAnnoDraft = draft;
+  const pop = document.getElementById("sns-quote-anno-popover");
+  const preview = document.getElementById("sns-anno-quote-preview");
+  const input = document.getElementById("sns-anno-input");
+  const removeBtn = document.getElementById("btn-sns-anno-remove");
+  if (!pop || !input) return;
+  if (preview) preview.textContent = `❞ ${draft.text}`;
+  input.value = draft.comment || "";
+  if (removeBtn) removeBtn.classList.toggle("is-hidden", draft.mode !== "edit");
+  pop.classList.remove("is-hidden");
+  setTimeout(() => {
+    input.focus();
+    try { input.setSelectionRange(input.value.length, input.value.length); } catch {}
+  }, 40);
+}
+
+function closeSnsQuoteAnnoPopover() {
+  snsQuoteAnnoDraft = null;
+  document.getElementById("sns-quote-anno-popover")?.classList.add("is-hidden");
+}
+
+function commitSnsQuoteAnnotation({ sendNow = false } = {}) {
+  const draft = snsQuoteAnnoDraft;
+  const input = document.getElementById("sns-anno-input");
+  if (!draft) return;
+  const comment = String(input?.value || "").replace(/\s+/g, " ").trim().slice(0, 260);
+  if (draft.mode === "edit" && draft.quoteId) {
+    const existing = snsPendingQuotes.find((q) => q.id === draft.quoteId);
+    if (existing) existing.comment = comment;
+  } else {
+    if (snsPendingQuotes.length >= 8) {
+      showToast("单次最多引用 8 处");
+      closeSnsQuoteAnnoPopover();
+      return;
+    }
+    snsPendingQuotes.push({
+      id: `qt-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 5)}`,
+      msgId: draft.msgId || "",
+      role: draft.role || "assistant",
+      senderName: draft.senderName || getActiveContact().name,
+      text: draft.text,
+      comment
+    });
+  }
+  closeSnsQuoteAnnoPopover();
+  renderSnsQuoteStack();
+  haptic("selection");
+  if (sendNow) {
+    const mainInput = document.getElementById("sns-input");
+    const mainVal = mainInput?.value.trim() || "";
+    if (mainInput) {
+      mainInput.value = "";
+      autoResizeSnsInput(mainInput);
+    }
+    sendSnsMessage(mainVal);
+  }
+}
+
+function removeSnsEditingQuote() {
+  const qid = snsQuoteAnnoDraft?.quoteId;
+  if (qid) {
+    snsPendingQuotes = snsPendingQuotes.filter((item) => item.id !== qid);
+  }
+  closeSnsQuoteAnnoPopover();
+  renderSnsQuoteStack();
+  haptic("light");
+}
+
 function renderSnsQuoteStack() {
   const stack = document.getElementById("sns-quote-stack");
   if (!stack) return;
@@ -3516,41 +3608,35 @@ function renderSnsQuoteStack() {
     return;
   }
   stack.innerHTML = "";
-  snsPendingQuotes.forEach((q, idx) => {
-    const card = document.createElement("div");
-    card.className = "sns-quote-card";
-    card.innerHTML = `
-      <div class="sns-quote-card-top">
-        <button type="button" class="sns-quote-card-num" title="插入 [${idx + 1}]">${idx + 1}</button>
-        <span class="sns-quote-card-snippet">${escapeHtml(q.senderName ? `${q.senderName}：` : "")}“${escapeHtml(q.text)}”</span>
-        <button type="button" class="sns-quote-clear" aria-label="移除该引用">×</button>
-      </div>
-      <input type="text" class="sns-quote-card-input" value="${escapeHtml(q.comment || "")}" placeholder="对这处的评论（可选）…" autocomplete="off" />
+  snsPendingQuotes.forEach((q) => {
+    const hasNote = Boolean(String(q.comment || "").trim());
+    const chip = document.createElement("button");
+    chip.type = "button";
+    chip.className = `sns-q-token${hasNote ? " has-note" : ""}`;
+    chip.title = hasNote ? `${q.text}\n批注：${q.comment}` : q.text;
+    chip.innerHTML = `
+      <span class="sns-q-token-mark" aria-hidden="true">❞</span>
+      <span class="sns-q-token-txt">${escapeHtml(q.text)}${hasNote ? " · 已批注" : ""}</span>
+      <span class="sns-q-token-edit" aria-hidden="true">✎</span>
     `;
-    card.querySelector(".sns-quote-card-num")?.addEventListener("click", () => {
-      const inp = document.getElementById("sns-input");
-      if (!inp) return;
-      const tag = `[${idx + 1}] `;
-      const pos = typeof inp.selectionStart === "number" ? inp.selectionStart : inp.value.length;
-      inp.value = inp.value.slice(0, pos) + tag + inp.value.slice(pos);
-      autoResizeSnsInput(inp);
-      inp.focus();
+    chip.addEventListener("click", () => {
       haptic("selection");
+      openSnsQuoteAnnoPopover({
+        mode: "edit",
+        quoteId: q.id,
+        msgId: q.msgId,
+        role: q.role,
+        senderName: q.senderName,
+        text: q.text,
+        comment: q.comment || ""
+      });
     });
-    card.querySelector(".sns-quote-clear")?.addEventListener("click", () => {
-      snsPendingQuotes = snsPendingQuotes.filter((item) => item.id !== q.id);
-      renderSnsQuoteStack();
-      haptic("light");
-    });
-    card.querySelector(".sns-quote-card-input")?.addEventListener("input", (ev) => {
-      q.comment = ev.target.value;
-    });
-    stack.appendChild(card);
+    stack.appendChild(chip);
   });
   stack.classList.remove("is-hidden");
 }
 
-function addSnsPendingQuote({ msgId = "", role = "assistant", senderName = "", rawText = "", bubbleEl = null, focusInput = true }) {
+function addSnsPendingQuote({ msgId = "", role = "assistant", senderName = "", rawText = "", bubbleEl = null }) {
   let picked = "";
   try {
     const sel = window.getSelection?.();
@@ -3570,21 +3656,16 @@ function addSnsPendingQuote({ msgId = "", role = "assistant", senderName = "", r
     showToast("单次最多引用 8 处");
     return;
   }
-  snsPendingQuotes.push({
-    id: `qt-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 5)}`,
+  haptic("selection");
+  openSnsQuoteAnnoPopover({
+    mode: "add",
+    quoteId: null,
     msgId: msgId || "",
     role: role || "assistant",
     senderName: senderName || getActiveContact().name,
     text: cleaned,
     comment: ""
   });
-  closeSnsComposerPopovers();
-  renderSnsQuoteStack();
-  haptic("selection");
-  if (focusInput) {
-    const inputEl = document.getElementById("sns-input");
-    if (inputEl) inputEl.focus();
-  }
 }
 
 function formatQuotedOutgoingMessage(userText, quotes) {
@@ -4301,6 +4382,28 @@ function canUseT3Bridge() {
     || (Array.isArray(pf.cachedModels) && pf.cachedModels.some(isT3ModelId))
     || snsContactsLoadedFromBridge
   );
+}
+
+async function syncDailyMissionFromBridge() {
+  if (dailyMissionSyncInFlight || !canUseT3Bridge() || !aiClient?.getT3DailyMission) return false;
+  dailyMissionSyncInFlight = true;
+  try {
+    const res = await aiClient.getT3DailyMission();
+    const m = res?.ok ? res.data?.mission : null;
+    if (m && /^\d{4}-\d{2}-\d{2}$/.test(String(m.dateKey || "")) && m.main) {
+      const prevSig = dailyMissionCache ? `${dailyMissionCache.dateKey}|${dailyMissionCache.main}|${dailyMissionCache.sub}` : "";
+      const nextSig = `${m.dateKey}|${m.main}|${m.sub || ""}`;
+      dailyMissionCache = m;
+      try { localStorage.setItem(DAILY_MISSION_CACHE_KEY, JSON.stringify(m)); } catch {}
+      if (prevSig !== nextSig && currentView === "today") {
+        renderToday();
+      }
+      return true;
+    }
+    return false;
+  } finally {
+    dailyMissionSyncInFlight = false;
+  }
 }
 
 async function syncSnsContactsFromBridge() {
@@ -6268,6 +6371,9 @@ function switchView(viewName) {
   } else if (!snsSkillsByContact[activeContactId] && canUseT3Bridge()) {
     ensureSkillsLoadedForContact(activeContactId);
   }
+  if (viewName === "today") {
+    syncDailyMissionFromBridge();
+  }
   const appEl = document.getElementById("app");
   appEl?.classList.toggle("is-sns", viewName === "sns");
   appEl?.classList.toggle("is-map", viewName === "map");
@@ -7050,6 +7156,36 @@ function bindEvents() {
     triggerSnsSelectionAction(act);
   });
 
+  document.getElementById("btn-sns-anno-cancel")?.addEventListener("click", () => {
+    haptic("light");
+    closeSnsQuoteAnnoPopover();
+  });
+  document.getElementById("btn-sns-anno-remove")?.addEventListener("click", () => {
+    removeSnsEditingQuote();
+  });
+  document.getElementById("btn-sns-anno-save")?.addEventListener("click", () => {
+    commitSnsQuoteAnnotation({ sendNow: false });
+  });
+  document.getElementById("btn-sns-anno-send")?.addEventListener("click", () => {
+    commitSnsQuoteAnnotation({ sendNow: true });
+  });
+  document.getElementById("sns-anno-input")?.addEventListener("keydown", (ev) => {
+    if (ev.key === "Escape") {
+      ev.preventDefault();
+      closeSnsQuoteAnnoPopover();
+      return;
+    }
+    if (ev.key === "Enter" && (ev.metaKey || ev.ctrlKey) && !ev.isComposing) {
+      ev.preventDefault();
+      commitSnsQuoteAnnotation({ sendNow: true });
+      return;
+    }
+    if (ev.key === "Enter" && !ev.shiftKey && !ev.isComposing && !("ontouchstart" in window)) {
+      ev.preventDefault();
+      commitSnsQuoteAnnotation({ sendNow: false });
+    }
+  });
+
   document.getElementById("btn-close-sns-sidechat")?.addEventListener("click", () => {
     haptic("light");
     closeSnsSideChat();
@@ -7126,6 +7262,7 @@ function bindEvents() {
     if (document.visibilityState === "visible") {
       checkBeijingClockTick();
       if (isCloudSyncEnabled()) syncWithCloud();
+      syncDailyMissionFromBridge();
       if (currentView === "sns" && canUseT3Bridge()) {
         const th = getActiveSnsThread();
         if (th?.t3ThreadId && (th.pendingRun || th.remoteStatus === "running")) {
@@ -7591,6 +7728,7 @@ async function init() {
       }
       if (currentView === "sns") renderSns();
       if (currentView === "settings") renderSettings();
+      syncDailyMissionFromBridge();
     }
   });
   bindEvents();
