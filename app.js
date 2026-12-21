@@ -264,7 +264,7 @@ let activeContactId = (() => {
     return "futaba";
   }
 })();
-let snsSidebarTab = "chats"; // "chats" | "contacts"
+let snsSwipedThreadId = null; // threadId currently swiped open for delete inside Sidebar 1
 let snsRemoteThreadsByContact = {};
 let snsRemoteThreadsLoadingByContact = {};
 let snsRemoteThreadsSeqByContact = {};
@@ -3003,6 +3003,7 @@ function closeSnsOverlays() {
   isSnsMemoryOpen = false;
   snsContactModalMode = null;
   snsEditingContactId = null;
+  snsSwipedThreadId = null;
   closeSnsComposerPopovers();
 }
 
@@ -3491,7 +3492,11 @@ function initSnsSwipeGestures() {
     if (snsContactModalMode) {
       if (target.closest(".sns-modal-head")) candidate = "close-modal";
     } else if (isSnsSidebarOpen) {
-      candidate = "close-sidebar";
+      // Decouple gestures: touching a thread row belongs to row-level swipe-left-to-delete.
+      // Closing the sidebar works from the backdrop, left avatar rail, header, or empty list area.
+      if (!target.closest(".sns-swipe-row")) {
+        candidate = "close-sidebar";
+      }
     } else if (isSnsMemoryOpen) {
       candidate = "close-memory";
     } else {
@@ -3628,6 +3633,7 @@ function initSnsSwipeGestures() {
 function openSnsSidebar(forceState) {
   isSnsMemoryOpen = false;
   snsContactModalMode = null;
+  snsSwipedThreadId = null;
   isSnsSidebarOpen = typeof forceState === "boolean" ? forceState : !isSnsSidebarOpen;
   if (isSnsSidebarOpen) {
     const initialContactId = activeContactId;
@@ -4176,9 +4182,10 @@ async function openRemoteT3Thread(contact, remoteThread) {
   if (isRunning || isWaiting) ensureT3RunPolling(2000);
 }
 
-function selectSnsContact(contactId, { openChatsTab = true } = {}) {
+function selectSnsContact(contactId) {
   if (!snsContacts.some((c) => c.id === contactId)) return;
   activeContactId = contactId;
+  snsSwipedThreadId = null;
   snsPendingQuotes = [];
   snsSelectionDraft = null;
   closeSnsComposerPopovers();
@@ -4186,45 +4193,31 @@ function selectSnsContact(contactId, { openChatsTab = true } = {}) {
   const target = getActiveSnsThread();
   snsThreadStore.activeThreadId = target.id;
   saveSnsThreads(snsThreadStore);
-  if (openChatsTab) snsSidebarTab = "chats";
   refreshRemoteThreadsForContact(contactId);
   ensureSkillsLoadedForContact(contactId);
   haptic("selection");
   renderSns(true);
 }
 
-function renderSnsContactsList() {
-  const host = document.getElementById("sns-contacts-list");
+function renderSnsContactsRail() {
+  const host = document.getElementById("sns-contacts-rail");
   if (!host) return;
   host.innerHTML = "";
-
   for (const c of snsContacts) {
-    const li = document.createElement("li");
-    li.className = `sns-contact-row${c.id === activeContactId ? " is-active" : ""}`;
-    const sub = c.isNavi
-      ? `${c.subtitle || "生活与学习"}`
-      : `${shortProjectLabel(c.projectPath) || c.subtitle || "项目"} · ${c.model || "t3/default"}`;
-    li.innerHTML = `
-      <button type="button" class="sns-contact-row-main">
-        <img class="sns-contact-row-avatar" src="${escapeHtml(getContactAvatarSrc(c))}" alt="" decoding="async" />
-        <span class="sns-contact-row-info">
-          <span class="sns-contact-row-name">
-            <span>${escapeHtml(c.name)}</span>
-            ${c.builtIn ? '<span class="sns-contact-pin">置顶</span>' : ""}
-          </span>
-          <span class="sns-contact-row-sub">${escapeHtml(sub)}</span>
-        </span>
-      </button>
-      <button type="button" class="sns-contact-edit-btn" aria-label="编辑好友">编辑</button>
-    `;
-    li.querySelector(".sns-contact-row-main").addEventListener("click", () => {
-      selectSnsContact(c.id, { openChatsTab: true });
+    const btn = document.createElement("button");
+    btn.type = "button";
+    btn.className = `sns-rail-item${c.id === activeContactId ? " is-active" : ""}`;
+    btn.setAttribute("aria-label", c.name);
+    btn.title = c.name;
+    btn.innerHTML = `<img src="${escapeHtml(getContactAvatarSrc(c))}" alt="${escapeHtml(c.name)}" decoding="async" />`;
+    btn.addEventListener("click", () => {
+      if (c.id === activeContactId) {
+        refreshRemoteThreadsForContact(c.id);
+        return;
+      }
+      selectSnsContact(c.id);
     });
-    li.querySelector(".sns-contact-edit-btn").addEventListener("click", (ev) => {
-      ev.stopPropagation();
-      openSnsContactModal("edit", c.id);
-    });
-    host.appendChild(li);
+    host.appendChild(btn);
   }
 }
 
@@ -4400,7 +4393,6 @@ async function saveSnsContactFromModal() {
     const saved = res.data?.contact;
     if (saved?.id) {
       activeContactId = saved.id;
-      snsSidebarTab = "chats";
     }
     saveSnsContactsCache();
     snsContactModalMode = null;
@@ -4447,6 +4439,195 @@ async function deleteSnsContactFromModal() {
   renderSns(true);
 }
 
+function formatSidebarThreadMeta(isoOrMs, fallbackDateKey, todayDateKey) {
+  let ms = 0;
+  if (typeof isoOrMs === "number" && Number.isFinite(isoOrMs)) {
+    ms = isoOrMs;
+  } else if (typeof isoOrMs === "string" && isoOrMs.trim()) {
+    const parsed = Date.parse(isoOrMs);
+    if (Number.isFinite(parsed)) ms = parsed;
+  }
+  const nowBj = getBeijingNow();
+  const todayStr = todayDateKey || nowBj.dateKey;
+  const todayMid = Date.parse(`${todayStr}T00:00:00+08:00`);
+  if (!ms) {
+    const dk = fallbackDateKey || todayStr;
+    if (dk === todayStr) return { bucket: "today", label: "今天" };
+    const dkMid = Date.parse(`${dk}T00:00:00+08:00`);
+    const diffDays = Number.isFinite(dkMid) ? Math.round((todayMid - dkMid) / 86400000) : 99;
+    if (diffDays === 1) return { bucket: "week", label: "昨天" };
+    const { month, day } = parseDateKey(dk);
+    return { bucket: diffDays <= 7 ? "week" : "older", label: `${month}/${day}` };
+  }
+
+  const bjDate = new Date(ms + 8 * 3600000);
+  const y = bjDate.getUTCFullYear();
+  const m = String(bjDate.getUTCMonth() + 1).padStart(2, "0");
+  const d = String(bjDate.getUTCDate()).padStart(2, "0");
+  const dk = `${y}-${m}-${d}`;
+  const hh = String(bjDate.getUTCHours()).padStart(2, "0");
+  const mm = String(bjDate.getUTCMinutes()).padStart(2, "0");
+  if (dk === todayStr) return { bucket: "today", label: `${hh}:${mm}` };
+  const dkMid = Date.parse(`${dk}T00:00:00+08:00`);
+  const diffDays = Number.isFinite(dkMid) ? Math.round((todayMid - dkMid) / 86400000) : 99;
+  if (diffDays === 1) return { bucket: "week", label: "昨天" };
+  if (diffDays > 1 && diffDays <= 6) {
+    const wdays = ["周日", "周一", "周二", "周三", "周四", "周五", "周六"];
+    return { bucket: "week", label: wdays[bjDate.getUTCDay()] || `${Number(m)}/${Number(d)}` };
+  }
+  return { bucket: diffDays <= 7 ? "week" : "older", label: `${Number(m)}/${Number(d)}` };
+}
+
+function attachThreadRowSwipe(li, rowId, { onOpen, onDelete }) {
+  const fg = li.querySelector(".sns-swipe-fg");
+  const delBtn = li.querySelector(".sns-swipe-del");
+  const DEL_W = 66;
+  let drag = null;
+  let suppressClickUntil = 0;
+
+  const setOffset = (px) => {
+    fg.style.transform = px ? `translateX(${px}px)` : "";
+  };
+
+  if (snsSwipedThreadId === rowId) {
+    li.classList.add("is-open-del");
+    setOffset(-DEL_W);
+  }
+
+  const closeOtherSwipedRows = () => {
+    const parent = li.closest("#sns-threads-list");
+    if (!parent) return;
+    parent.querySelectorAll(".sns-swipe-row.is-open-del").forEach((other) => {
+      if (other !== li) {
+        other.classList.remove("is-open-del");
+        const otherFg = other.querySelector(".sns-swipe-fg");
+        if (otherFg) otherFg.style.transform = "";
+      }
+    });
+  };
+
+  fg.addEventListener("touchstart", (ev) => {
+    if (ev.touches.length !== 1) return;
+    const t = ev.touches[0];
+    drag = {
+      x0: t.clientX,
+      y0: t.clientY,
+      startOffset: snsSwipedThreadId === rowId ? -DEL_W : 0,
+      locked: null,
+      offset: snsSwipedThreadId === rowId ? -DEL_W : 0
+    };
+  }, { passive: true });
+
+  fg.addEventListener("touchmove", (ev) => {
+    if (!drag || ev.touches.length !== 1) return;
+    const t = ev.touches[0];
+    const dx = t.clientX - drag.x0;
+    const dy = t.clientY - drag.y0;
+    if (!drag.locked) {
+      if (Math.hypot(dx, dy) < 8) return;
+      if (Math.abs(dy) >= Math.abs(dx) * 0.9) {
+        drag = null;
+        return;
+      }
+      drag.locked = "h";
+      closeOtherSwipedRows();
+      li.classList.add("is-swiping");
+    }
+    ev.preventDefault();
+    const raw = drag.startOffset + dx;
+    const clamped = Math.max(-DEL_W - 14, Math.min(0, raw));
+    drag.offset = clamped;
+    setOffset(clamped);
+  }, { passive: false });
+
+  const endSwipe = () => {
+    if (!drag) return;
+    const state = drag;
+    drag = null;
+    li.classList.remove("is-swiping");
+    if (state.locked !== "h") return;
+    suppressClickUntil = Date.now() + 260;
+    const shouldOpen = state.offset <= -DEL_W * 0.42;
+    if (shouldOpen) {
+      snsSwipedThreadId = rowId;
+      li.classList.add("is-open-del");
+      setOffset(-DEL_W);
+      haptic("selection");
+    } else {
+      if (snsSwipedThreadId === rowId) snsSwipedThreadId = null;
+      li.classList.remove("is-open-del");
+      setOffset(0);
+    }
+  };
+
+  fg.addEventListener("touchend", endSwipe, { passive: true });
+  fg.addEventListener("touchcancel", endSwipe, { passive: true });
+
+  fg.addEventListener("click", () => {
+    if (Date.now() < suppressClickUntil) return;
+    if (snsSwipedThreadId === rowId) {
+      snsSwipedThreadId = null;
+      li.classList.remove("is-open-del");
+      setOffset(0);
+      return;
+    }
+    if (snsSwipedThreadId) {
+      snsSwipedThreadId = null;
+      closeOtherSwipedRows();
+    }
+    onOpen();
+  });
+
+  delBtn.addEventListener("click", (ev) => {
+    ev.stopPropagation();
+    snsSwipedThreadId = null;
+    onDelete();
+  });
+}
+
+async function deleteRemoteT3Thread(contact, rt) {
+  if (!contact || !rt?.threadId) return;
+  const cid = contact.id;
+  const tid = rt.threadId;
+  const prevList = Array.isArray(snsRemoteThreadsByContact[cid])
+    ? [...snsRemoteThreadsByContact[cid]]
+    : [];
+  snsRemoteThreadsByContact[cid] = prevList.filter((item) => item.threadId !== tid);
+
+  const localIdx = snsThreadStore.threads.findIndex((t) => t.t3ThreadId === tid);
+  const wasActive = localIdx !== -1 && snsThreadStore.threads[localIdx].id === snsThreadStore.activeThreadId;
+  if (localIdx !== -1) {
+    if (isSnsBusy && snsStreamState?.threadId === snsThreadStore.threads[localIdx].id) {
+      stopSnsStreaming();
+    }
+    snsThreadStore.threads.splice(localIdx, 1);
+    if (wasActive) {
+      const nextSame = snsThreadStore.threads.find((t) => (t.contactId || "futaba") === cid);
+      if (nextSame) {
+        snsThreadStore.activeThreadId = nextSame.id;
+      } else {
+        const fresh = createEmptyThread(getBeijingNow().dateKey);
+        fresh.contactId = cid;
+        snsThreadStore.threads.unshift(fresh);
+        snsThreadStore.activeThreadId = fresh.id;
+      }
+    }
+    saveSnsThreads(snsThreadStore);
+  }
+
+  haptic("light");
+  renderSns(false);
+
+  const res = await aiClient.hideT3Thread(cid, tid);
+  if (!res?.ok) {
+    snsRemoteThreadsByContact[cid] = prevList;
+    showToast("删除失败", res?.error || "请稍后重试");
+    renderSns(false);
+  } else {
+    showToast("已删除对话");
+  }
+}
+
 function renderSnsThreadsDrawer() {
   const activeContact = getActiveContact();
   const activeThread = getActiveSnsThread();
@@ -4454,32 +4635,19 @@ function renderSnsThreadsDrawer() {
   const memBadge = document.getElementById("sns-mem-badge");
   const footDot = document.getElementById("sns-sidebar-dot");
   const footModel = document.getElementById("sns-sidebar-model");
-  const tabChats = document.getElementById("btn-sns-tab-chats");
-  const tabContacts = document.getElementById("btn-sns-tab-contacts");
-  const panelChats = document.getElementById("sns-panel-chats");
-  const panelContacts = document.getElementById("sns-panel-contacts");
   const naviShortcuts = document.getElementById("sns-navi-shortcuts");
-  const stripAvatar = document.getElementById("sns-active-contact-avatar");
   const stripName = document.getElementById("sns-active-contact-name");
   const stripSub = document.getElementById("sns-active-contact-sub");
 
-  if (tabChats) {
-    tabChats.classList.toggle("is-active", snsSidebarTab === "chats");
-    tabChats.setAttribute("aria-selected", String(snsSidebarTab === "chats"));
-  }
-  if (tabContacts) {
-    tabContacts.classList.toggle("is-active", snsSidebarTab === "contacts");
-    tabContacts.setAttribute("aria-selected", String(snsSidebarTab === "contacts"));
-  }
-  if (panelChats) panelChats.classList.toggle("is-active", snsSidebarTab === "chats");
-  if (panelContacts) panelContacts.classList.toggle("is-active", snsSidebarTab === "contacts");
+  renderSnsContactsRail();
+
   if (naviShortcuts) naviShortcuts.style.display = activeContact.isNavi ? "" : "none";
-  if (stripAvatar) stripAvatar.src = getContactAvatarSrc(activeContact);
   if (stripName) stripName.textContent = activeContact.name;
   if (stripSub) {
-    stripSub.textContent = activeContact.isNavi
+    const baseSub = activeContact.isNavi
       ? (activeContact.subtitle || "生活与学习")
       : (shortProjectLabel(activeContact.projectPath) || activeContact.model || "T3 项目");
+    stripSub.textContent = `${baseSub} · 编辑 ›`;
   }
 
   if (memBadge) memBadge.textContent = String(getNaviMemories().length);
@@ -4489,54 +4657,77 @@ function renderSnsThreadsDrawer() {
   if (footDot) footDot.classList.toggle("is-ready", isReady);
   if (footModel) {
     if (isReady) {
-      const displayModel = (activeContact.isNavi && (!activeContact.model || activeContact.model === "t3/default"))
-        ? activeProfile.model
-        : (activeContact.model || activeProfile.model || "");
-      footModel.textContent = String(displayModel).slice(0, 22);
+      const modelShort = formatModelDisplay(getEffectiveActiveModelId()).short;
+      const envName = String(snsEnvironment?.name || "Mac").trim();
+      footModel.textContent = `${modelShort} · ${envName}`.slice(0, 26);
     } else {
       footModel.textContent = "未连接接口";
     }
-  }
-
-  if (snsSidebarTab === "contacts") {
-    renderSnsContactsList();
-    return;
   }
 
   if (!host) return;
   host.innerHTML = "";
 
   const todayKey = getBeijingNow().dateKey;
-  const avatarSrc = getContactAvatarSrc(activeContact);
   const remoteThreads = snsRemoteThreadsByContact[activeContact.id];
-  const ul = document.createElement("ul");
-  ul.className = "sns-thread-group-list";
+
+  const renderGroupedRows = (items) => {
+    const groups = [
+      { key: "today", title: "今天", rows: [] },
+      { key: "week", title: "近 7 天", rows: [] },
+      { key: "older", title: "更早", rows: [] }
+    ];
+    for (const item of items) {
+      const g = groups.find((x) => x.key === item.bucket) || groups[2];
+      g.rows.push(item);
+    }
+    for (const g of groups) {
+      if (g.rows.length === 0) continue;
+      const heading = document.createElement("div");
+      heading.className = "sns-thread-group-label";
+      heading.textContent = g.title;
+      host.appendChild(heading);
+
+      const ul = document.createElement("ul");
+      ul.className = "sns-thread-group-list";
+      for (const item of g.rows) {
+        const li = document.createElement("li");
+        li.className = `sns-swipe-row${item.isActive ? " is-active" : ""}`;
+        li.innerHTML = `
+          <button type="button" class="sns-swipe-fg">
+            <span class="sns-thread-row-main">
+              ${item.isRunning ? '<span class="sns-thread-status-dot" aria-label="运行中"></span>' : ""}
+              <span class="sns-thread-title">${escapeHtml(item.title)}</span>
+            </span>
+            <span class="sns-thread-time">${escapeHtml(item.timeLabel)}</span>
+          </button>
+          <button type="button" class="sns-swipe-del" aria-label="删除对话">删除</button>
+        `;
+        attachThreadRowSwipe(li, item.rowId, {
+          onOpen: item.onOpen,
+          onDelete: item.onDelete
+        });
+        ul.appendChild(li);
+      }
+      host.appendChild(ul);
+    }
+  };
 
   if (Array.isArray(remoteThreads) && remoteThreads.length > 0) {
-    for (const rt of remoteThreads) {
-      const isActive = activeThread.t3ThreadId === rt.threadId;
-      const dk = rt.updatedAt ? String(rt.updatedAt).slice(0, 10) : todayKey;
-      const { month, day } = parseDateKey(dk);
-      const li = document.createElement("li");
-      li.className = `sns-thread-row${isActive ? " is-active" : ""}`;
-      li.innerHTML = `
-        <span class="sns-thread-date-tag" aria-hidden="true">${month}/${day}</span>
-        <div class="sns-thread-strip">
-          <button type="button" class="sns-thread-open">
-            <span class="sns-thread-avatar-wrap" aria-hidden="true">
-              <img class="sns-thread-avatar" src="${escapeHtml(avatarSrc)}" alt="" decoding="async" />
-            </span>
-            <span class="sns-thread-title">${escapeHtml(rt.title || "T3 对话")}</span>
-            ${(rt.status === "running" || rt.status === "starting" || rt.activeRunId) ? '<span class="sns-thread-status-dot" aria-label="运行中"></span>' : ""}
-          </button>
-        </div>
-      `;
-      li.querySelector(".sns-thread-open").addEventListener("click", () => {
-        openRemoteT3Thread(activeContact, rt);
-      });
-      ul.appendChild(li);
-    }
-    host.appendChild(ul);
+    const mapped = remoteThreads.map((rt) => {
+      const meta = formatSidebarThreadMeta(rt.updatedAt || rt.createdAt, todayKey, todayKey);
+      return {
+        rowId: `rt:${rt.threadId}`,
+        title: rt.title || "新对话",
+        isActive: activeThread.t3ThreadId === rt.threadId,
+        isRunning: Boolean(rt.status === "running" || rt.status === "starting" || rt.activeRunId),
+        bucket: meta.bucket,
+        timeLabel: meta.label,
+        onOpen: () => openRemoteT3Thread(activeContact, rt),
+        onDelete: () => deleteRemoteT3Thread(activeContact, rt)
+      };
+    });
+    renderGroupedRows(mapped);
     return;
   }
 
@@ -4551,39 +4742,26 @@ function renderSnsThreadsDrawer() {
     return;
   }
 
-  for (const th of localList) {
-    const isActive = th.id === activeThread.id;
-    const dk = th.dateKey || todayKey;
-    const { month, day } = parseDateKey(dk);
-
-    const li = document.createElement("li");
-    li.className = `sns-thread-row${isActive ? " is-active" : ""}`;
-    li.innerHTML = `
-      <span class="sns-thread-date-tag" aria-hidden="true">${month}/${day}</span>
-      <div class="sns-thread-strip">
-        <button type="button" class="sns-thread-open">
-          <span class="sns-thread-avatar-wrap" aria-hidden="true">
-            <img class="sns-thread-avatar" src="${escapeHtml(avatarSrc)}" alt="" decoding="async" />
-          </span>
-          <span class="sns-thread-title">${escapeHtml(th.title || "新对话")}</span>
-        </button>
-        <button type="button" class="sns-thread-del" aria-label="删除对话">×</button>
-      </div>
-    `;
-    li.querySelector(".sns-thread-open").addEventListener("click", () => {
-      snsThreadStore.activeThreadId = th.id;
-      saveSnsThreads(snsThreadStore);
-      closeSnsOverlays();
-      haptic("selection");
-      renderSns(true);
-    });
-    li.querySelector(".sns-thread-del").addEventListener("click", (ev) => {
-      ev.stopPropagation();
-      deleteSnsThread(th.id);
-    });
-    ul.appendChild(li);
-  }
-  host.appendChild(ul);
+  const mappedLocal = localList.map((th) => {
+    const meta = formatSidebarThreadMeta(th.updatedAt, th.dateKey || todayKey, todayKey);
+    return {
+      rowId: `loc:${th.id}`,
+      title: th.title || "新对话",
+      isActive: th.id === activeThread.id,
+      isRunning: Boolean(th.pendingRun),
+      bucket: meta.bucket,
+      timeLabel: meta.label,
+      onOpen: () => {
+        snsThreadStore.activeThreadId = th.id;
+        saveSnsThreads(snsThreadStore);
+        closeSnsOverlays();
+        haptic("selection");
+        renderSns(true);
+      },
+      onDelete: () => deleteSnsThread(th.id)
+    };
+  });
+  renderGroupedRows(mappedLocal);
 }
 
 function renderSnsMemoryDrawer() {
@@ -6202,22 +6380,9 @@ function bindEvents() {
     openSnsSidebar();
   });
 
-  document.getElementById("btn-sns-tab-chats").addEventListener("click", () => {
-    snsSidebarTab = "chats";
+  document.getElementById("btn-sns-edit-active-contact").addEventListener("click", () => {
     haptic("selection");
-    renderSnsThreadsDrawer();
-  });
-
-  document.getElementById("btn-sns-tab-contacts").addEventListener("click", () => {
-    snsSidebarTab = "contacts";
-    haptic("selection");
-    syncSnsContactsFromBridge();
-    renderSnsThreadsDrawer();
-  });
-
-  document.getElementById("btn-sns-refresh-threads").addEventListener("click", () => {
-    haptic("light");
-    refreshRemoteThreadsForContact(activeContactId);
+    openSnsContactModal("edit", activeContactId);
   });
 
   document.getElementById("btn-sns-add-contact").addEventListener("click", () => {
@@ -6282,12 +6447,6 @@ function bindEvents() {
   document.getElementById("btn-sns-open-memory").addEventListener("click", () => {
     haptic("selection");
     openSnsMemoryDrawer(true);
-  });
-
-  document.getElementById("btn-close-sns-sidebar").addEventListener("click", () => {
-    haptic("light");
-    closeSnsOverlays();
-    renderSns();
   });
 
   document.getElementById("btn-close-sns-memory").addEventListener("click", () => {

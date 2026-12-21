@@ -1360,6 +1360,11 @@ export function createAIClient({ onStoreUpdate }) {
       return t3Request("GET", `/t3/threads/${encodeURIComponent(threadId)}${q}`);
     },
 
+    hideT3Thread(contactId, threadId) {
+      const q = `?contactId=${encodeURIComponent(contactId || "futaba")}`;
+      return t3Request("DELETE", `/t3/threads/${encodeURIComponent(threadId)}${q}`);
+    },
+
     dispatchT3Message(payload) {
       return t3Request("POST", "/t3/send", payload);
     },
