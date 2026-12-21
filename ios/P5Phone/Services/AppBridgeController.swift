@@ -98,6 +98,12 @@ final class AppBridgeController: ObservableObject {
         if self.webView === webView { isReady = false }
     }
 
+    func sendSelectionAction(_ action: String) {
+        guard isReady, webView != nil else { return }
+        HapticsService.play("selection")
+        send("snsSelectionAction", ["action": action])
+    }
+
     func notifyAppForeground() {
         guard isReady, webView != nil else { return }
         let today = calendar.todayKey()
@@ -193,6 +199,10 @@ final class AppBridgeController: ObservableObject {
             Task { await sendNotificationsStatus() }
         case "haptic":
             if let style = payload["style"] as? String { HapticsService.play(style) }
+        case "sns.selectionState":
+            if let selectable = webView as? P5SelectableWebView {
+                selectable.hasSnsBubbleSelection = (payload["active"] as? Bool) ?? false
+            }
         case "calendar.status":
             sendCalendarStatus()
         case "calendar.requestAndFetch":
@@ -334,12 +344,13 @@ final class AppBridgeController: ObservableObject {
             let contactId = payload["contactId"] as? String
             let threadId = payload["threadId"] as? String
             let newThread = (payload["newThread"] as? Bool) ?? false
+            let ephemeral = (payload["ephemeral"] as? Bool) ?? false
             let modelOverride = payload["model"] as? String
             if type == "ai.chat.stream" {
                 startChatStream(
                     requestId: requestId, systemPrompt: systemPrompt, messages: messages,
                     sessionId: sessionId, contactId: contactId, threadId: threadId,
-                    newThread: newThread, modelOverride: modelOverride, webView: webView
+                    newThread: newThread, ephemeral: ephemeral, modelOverride: modelOverride, webView: webView
                 )
                 return
             }
@@ -404,7 +415,7 @@ final class AppBridgeController: ObservableObject {
     private func startChatStream(
         requestId: String, systemPrompt: String, messages: [[String: String]],
         sessionId: String?, contactId: String?, threadId: String?,
-        newThread: Bool, modelOverride: String?, webView: WKWebView
+        newThread: Bool, ephemeral: Bool, modelOverride: String?, webView: WKWebView
     ) {
         activeChatTasks[requestId] = Task { [weak self, weak webView] in
             guard let self else { return }
@@ -418,7 +429,8 @@ final class AppBridgeController: ObservableObject {
             do {
                 let result = try await aiChat.chatStream(
                     systemPrompt: systemPrompt, messages: messages, sessionId: sessionId,
-                    contactId: contactId, threadId: threadId, newThread: newThread, modelOverride: modelOverride
+                    contactId: contactId, threadId: threadId, newThread: newThread,
+                    ephemeral: ephemeral, modelOverride: modelOverride
                 ) { content, thinking in
                     // AIChatService invokes the callback synchronously on the main actor.
                     MainActor.assumeIsolated { batch.append(content, thinking) }

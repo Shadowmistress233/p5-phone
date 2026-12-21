@@ -746,7 +746,7 @@ function extractTextField(val) {
   return "";
 }
 
-async function callWebAIStream({ profileId, systemPrompt, messages, sessionId, contactId, threadId, newThread, model, signal, onDelta }) {
+async function callWebAIStream({ profileId, systemPrompt, messages, sessionId, contactId, threadId, newThread, ephemeral, model, signal, onDelta }) {
   const store = loadWebRawStore();
   const cfg = getWebProfileById(store, profileId);
   const effectiveModel = String(model || cfg?.model || "").trim();
@@ -823,7 +823,8 @@ async function callWebAIStream({ profileId, systemPrompt, messages, sessionId, c
           ...(cleanSession && isT3Model(effectiveModel) ? { "X-Navi-Session": cleanSession } : {}),
           ...(cleanContactId && isT3Model(effectiveModel) ? { "X-T3-Contact-Id": cleanContactId } : {}),
           ...(cleanThreadId && isT3Model(effectiveModel) ? { "X-T3-Thread-Id": cleanThreadId } : {}),
-          ...(newThread && isT3Model(effectiveModel) ? { "X-T3-New-Thread": "1" } : {})
+          ...(newThread && isT3Model(effectiveModel) ? { "X-T3-New-Thread": "1" } : {}),
+          ...(ephemeral && isT3Model(effectiveModel) ? { "X-Navi-Ephemeral": "1" } : {})
         },
         body: JSON.stringify({
           model: effectiveModel,
@@ -1373,7 +1374,7 @@ export function createAIClient({ onStoreUpdate }) {
       return t3Request("GET", `/t3/skills?contactId=${encodeURIComponent(contactId)}`);
     },
 
-    chatStream({ systemPrompt, messages, sessionId, contactId, threadId, newThread = false, model, onDelta }) {
+    chatStream({ systemPrompt, messages, sessionId, contactId, threadId, newThread = false, ephemeral = false, model, onDelta }) {
       const requestId = `cs-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`;
       const cleanSession = normalizeSessionId(sessionId);
       const cleanContactId = normalizeSessionId(contactId);
@@ -1423,6 +1424,7 @@ export function createAIClient({ onStoreUpdate }) {
             ...(cleanContactId ? { contactId: cleanContactId } : {}),
             ...(cleanThreadId ? { threadId: cleanThreadId } : {}),
             ...(newThread ? { newThread: true } : {}),
+            ...(ephemeral ? { ephemeral: true } : {}),
             ...(cleanModel ? { model: cleanModel } : {})
           });
         });
@@ -1442,6 +1444,7 @@ export function createAIClient({ onStoreUpdate }) {
         contactId: cleanContactId,
         threadId: cleanThreadId,
         newThread,
+        ephemeral,
         model: cleanModel,
         signal: controller.signal,
         onDelta

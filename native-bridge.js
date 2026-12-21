@@ -38,6 +38,10 @@ export function haptic(style) {
   post("haptic", { style });
 }
 
+export function setNativeSnsSelectionState(active) {
+  post("sns.selectionState", { active: Boolean(active) });
+}
+
 export function notifyReady() {
   post("ready");
 }

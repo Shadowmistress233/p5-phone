@@ -7,6 +7,43 @@ extension UIColor {
 }
 
 @MainActor
+final class P5SelectableWebView: WKWebView {
+    var hasSnsBubbleSelection = false
+    var onSelectionAction: ((String) -> Void)?
+
+    override func buildMenu(with builder: any UIMenuBuilder) {
+        super.buildMenu(with: builder)
+        guard builder.system == .context, hasSnsBubbleSelection else { return }
+
+        let quoteAction = UIAction(
+            title: "引用",
+            image: UIImage(systemName: "quote.opening")
+        ) { [weak self] _ in
+            self?.onSelectionAction?("quote")
+        }
+        let sideChatAction = UIAction(
+            title: "侧聊提问",
+            image: UIImage(systemName: "bubble.left.and.text.bubble.right")
+        ) { [weak self] _ in
+            self?.onSelectionAction?("sidechat")
+        }
+        let customMenu = UIMenu(
+            title: "",
+            image: nil,
+            identifier: UIMenu.Identifier("com.p5phone.sns.selection"),
+            options: .displayInline,
+            children: [quoteAction, sideChatAction]
+        )
+
+        if builder.menu(for: .standardEdit) != nil {
+            builder.insertSibling(customMenu, beforeMenu: .standardEdit)
+        } else {
+            builder.insertChild(customMenu, atStartOfMenu: .root)
+        }
+    }
+}
+
+@MainActor
 struct P5WebViewController: UIViewRepresentable {
     let bridge: AppBridgeController
 
@@ -19,7 +56,10 @@ struct P5WebViewController: UIViewRepresentable {
         config.setURLSchemeHandler(LocalAssetSchemeHandler(), forURLScheme: "p5app")
         config.userContentController.add(WeakScriptMessageHandler(bridge), name: "p5Bridge")
 
-        let webView = WKWebView(frame: .zero, configuration: config)
+        let webView = P5SelectableWebView(frame: .zero, configuration: config)
+        webView.onSelectionAction = { [weak bridge] action in
+            bridge?.sendSelectionAction(action)
+        }
         webView.isOpaque = false
         webView.backgroundColor = .p5Background
         webView.underPageBackgroundColor = .p5Background

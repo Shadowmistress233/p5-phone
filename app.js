@@ -19,6 +19,7 @@ import {
 import {
   isNativeIOS,
   haptic,
+  setNativeSnsSelectionState,
   notifyReady,
   requestCalendarStatus,
   requestCalendarAndFetch,
@@ -279,8 +280,17 @@ let snsSkillsByContact = {};
 let snsSkillPickerState = null; // { trigger, start, end, query, items, selectedIdx }
 let isSnsModelPopoverOpen = false;
 let snsPendingQuotes = []; // [{ id, msgId, role, senderName, text, comment }]
-let snsSelectionDraft = null; // { senderName, text }
+let snsSelectionDraft = null; // { senderName, text, rect }
 let snsSelectionTimer = null;
+let snsLastNativeSelectionActive = false;
+let isSnsSideChatOpen = false;
+let snsSideChatState = {
+  quoteSender: "",
+  quoteText: "",
+  messages: [],
+  busy: false,
+  streamCancel: null
+};
 
 const FALLBACK_SNS_SKILLS = [
   { name: "grill", description: "分轮追问计划、决定或想法，先把关键未知暴露出来", scope: "project" },
@@ -3001,6 +3011,11 @@ function closeSnsComposerPopovers() {
 function closeSnsOverlays() {
   isSnsSidebarOpen = false;
   isSnsMemoryOpen = false;
+  if (isSnsSideChatOpen) {
+    stopSnsSideChatStream();
+    isSnsSideChatOpen = false;
+    snsSideChatState.messages = [];
+  }
   snsContactModalMode = null;
   snsEditingContactId = null;
   snsSwipedThreadId = null;
@@ -3239,28 +3254,36 @@ function applySelectedSkill(skill) {
   haptic("selection");
 }
 
-function renderSnsSelectionBar() {
-  const bar = document.getElementById("sns-selection-bar");
-  const preview = document.getElementById("sns-selection-preview");
-  if (!bar) return;
-  if (!snsSelectionDraft?.text) {
-    bar.classList.add("is-hidden");
-    return;
+function syncNativeSelectionState(active) {
+  const next = Boolean(active);
+  if (next === snsLastNativeSelectionActive) return;
+  snsLastNativeSelectionActive = next;
+  if (isNativeIOS()) {
+    setNativeSnsSelectionState(next);
   }
-  if (preview) preview.textContent = `“${snsSelectionDraft.text}”`;
-  bar.classList.remove("is-hidden");
 }
 
-function inspectSnsTextSelection() {
-  if (currentView !== "sns" || isSnsSidebarOpen || isSnsMemoryOpen || snsContactModalMode) {
-    if (snsSelectionDraft) {
-      snsSelectionDraft = null;
-      renderSnsSelectionBar();
-    }
+function renderSnsSelectionPopover() {
+  const pop = document.getElementById("sns-selection-popover");
+  const active = Boolean(snsSelectionDraft?.text);
+  syncNativeSelectionState(active);
+  if (!pop) return;
+  // On native iOS, P5SelectableWebView injects 「引用」 & 「侧聊提问」 directly into the system edit menu.
+  if (!active || isNativeIOS() || !snsSelectionDraft?.rect) {
+    pop.classList.add("is-hidden");
     return;
   }
+  const r = snsSelectionDraft.rect;
+  const vw = window.innerWidth || 390;
+  const cx = Math.max(96, Math.min(vw - 96, r.left + r.width / 2));
+  const topY = Math.max(66, r.top - 10);
+  pop.style.left = `${Math.round(cx)}px`;
+  pop.style.top = `${Math.round(topY)}px`;
+  pop.classList.remove("is-hidden");
+}
+
+function captureCurrentSnsSelectionDraft() {
   const messagesHost = document.getElementById("sns-messages");
-  let nextDraft = null;
   try {
     const sel = window.getSelection?.();
     const selText = sel ? String(sel.toString() || "").replace(/\s+/g, " ").trim() : "";
@@ -3271,15 +3294,217 @@ function inspectSnsTextSelection() {
       if (insideBubble(anchorEl) || insideBubble(focusEl)) {
         const turnEl = (anchorEl || focusEl)?.closest?.(".sns-turn");
         const senderName = turnEl?.classList.contains("sns-turn-user") ? "我" : getActiveContact().name;
-        nextDraft = {
+        let rect = null;
+        if (sel.rangeCount > 0) {
+          const r = sel.getRangeAt(0).getBoundingClientRect();
+          if (r && (r.width > 0 || r.height > 0)) {
+            rect = { left: r.left, top: r.top, width: r.width, height: r.height };
+          }
+        }
+        return {
           senderName,
-          text: selText.slice(0, 260)
+          text: selText.slice(0, 260),
+          rect
         };
       }
     }
   } catch {}
-  snsSelectionDraft = nextDraft;
-  renderSnsSelectionBar();
+  return null;
+}
+
+function inspectSnsTextSelection() {
+  if (currentView !== "sns" || isSnsSidebarOpen || isSnsMemoryOpen || isSnsSideChatOpen || snsContactModalMode) {
+    if (snsSelectionDraft || snsLastNativeSelectionActive) {
+      snsSelectionDraft = null;
+      renderSnsSelectionPopover();
+    }
+    return;
+  }
+  snsSelectionDraft = captureCurrentSnsSelectionDraft();
+  renderSnsSelectionPopover();
+}
+
+function clearSnsTextSelection() {
+  snsSelectionDraft = null;
+  renderSnsSelectionPopover();
+  try { window.getSelection?.()?.removeAllRanges?.(); } catch {}
+}
+
+function triggerSnsSelectionAction(action) {
+  const draft = captureCurrentSnsSelectionDraft() || (snsSelectionDraft ? { ...snsSelectionDraft } : null);
+  if (!draft?.text) return;
+  clearSnsTextSelection();
+  if (action === "sidechat") {
+    openSnsSideChat({ senderName: draft.senderName, text: draft.text });
+    return;
+  }
+  addSnsPendingQuote({
+    senderName: draft.senderName,
+    rawText: draft.text,
+    focusInput: false
+  });
+}
+
+function stopSnsSideChatStream() {
+  if (snsSideChatState.streamCancel) {
+    try { snsSideChatState.streamCancel(); } catch {}
+    snsSideChatState.streamCancel = null;
+  }
+  snsSideChatState.busy = false;
+}
+
+function openSnsSideChat({ senderName = "", text = "" } = {}) {
+  const cleaned = String(text || "").replace(/\s+/g, " ").trim().slice(0, 280);
+  if (!cleaned) return;
+  stopSnsSideChatStream();
+  isSnsSidebarOpen = false;
+  isSnsMemoryOpen = false;
+  snsContactModalMode = null;
+  closeSnsComposerPopovers();
+  snsSideChatState = {
+    quoteSender: senderName || getActiveContact().name,
+    quoteText: cleaned,
+    messages: [],
+    busy: false,
+    streamCancel: null
+  };
+  isSnsSideChatOpen = true;
+  haptic("selection");
+  renderSns(false);
+  renderSnsSideChat(true);
+  setTimeout(() => {
+    document.getElementById("sns-sidechat-input")?.focus();
+  }, 180);
+}
+
+function closeSnsSideChat() {
+  stopSnsSideChatStream();
+  isSnsSideChatOpen = false;
+  snsSideChatState.messages = [];
+  renderSns(false);
+}
+
+function renderSnsSideChat(scrollToBottom = false) {
+  const sheet = document.getElementById("sns-sidechat-sheet");
+  const senderEl = document.getElementById("sns-sidechat-quote-sender");
+  const quoteEl = document.getElementById("sns-sidechat-quote-text");
+  const list = document.getElementById("sns-sidechat-messages");
+  const sendBtn = document.getElementById("btn-sns-sidechat-send");
+  if (!sheet || !list) return;
+
+  sheet.classList.toggle("is-open", isSnsSideChatOpen);
+  sheet.setAttribute("aria-hidden", String(!isSnsSideChatOpen));
+  if (!isSnsSideChatOpen) return;
+
+  if (senderEl) senderEl.textContent = snsSideChatState.quoteSender || getActiveContact().name;
+  if (quoteEl) quoteEl.textContent = snsSideChatState.quoteText || "";
+  if (sendBtn) {
+    sendBtn.classList.toggle("is-stop", snsSideChatState.busy);
+    sendBtn.setAttribute("aria-label", snsSideChatState.busy ? "停止" : "发送");
+  }
+
+  list.innerHTML = "";
+  if (snsSideChatState.messages.length === 0) {
+    list.innerHTML = `<div class="sns-sidechat-empty">针对上面这段选中内容随时追问，关掉后不污染主对话</div>`;
+    return;
+  }
+
+  for (const msg of snsSideChatState.messages) {
+    const row = document.createElement("div");
+    row.className = `sns-sidechat-row ${msg.role === "user" ? "is-user" : "is-ai"}`;
+    const bubble = document.createElement("div");
+    bubble.className = `sns-sidechat-bubble${msg.isThinking ? " is-thinking" : ""}${msg.isError ? " is-error" : ""}`;
+    if (msg.role === "user" || msg.isError) {
+      bubble.textContent = msg.content || "";
+    } else if (msg.isThinking && !msg.content) {
+      bubble.textContent = "思考中…";
+    } else {
+      bubble.innerHTML = renderSafeMarkdown(msg.content || "");
+    }
+    row.appendChild(bubble);
+    list.appendChild(row);
+  }
+
+  if (scrollToBottom) {
+    requestAnimationFrame(() => {
+      list.scrollTop = list.scrollHeight;
+    });
+  }
+}
+
+async function sendSnsSideChatMessage(rawText) {
+  const question = String(rawText || "").trim();
+  if (!question || snsSideChatState.busy) return;
+
+  const activeProfile = getActiveAIProfile();
+  if (!activeProfile?.hasApiKey) {
+    showToast("请先在接口设置里连接 AI");
+    return;
+  }
+
+  snsSideChatState.messages.push({ role: "user", content: question });
+  const assistantMsg = { role: "assistant", content: "", isThinking: true, isError: false };
+  snsSideChatState.messages.push(assistantMsg);
+  snsSideChatState.busy = true;
+  renderSnsSideChat(true);
+
+  const activeThread = getActiveSnsThread();
+  const recentMain = (activeThread?.messages || [])
+    .filter((m) => !m.isError && String(m.content || "").trim())
+    .slice(-4)
+    .map((m) => `${m.role === "user" ? "用户" : getActiveContact().name}：${String(m.content).slice(0, 260)}`)
+    .join("\n");
+
+  const systemPrompt = [
+    "你正在一个临时侧聊浮层里帮用户快速解答针对选中片段的追问。",
+    "请直接、简洁、用简体中文回答，禁止使用任何 emoji，不要输出 <proposals> 或 <memory> 标签。",
+    `用户选中的片段（来自 ${snsSideChatState.quoteSender || "对话"}）：\n「${snsSideChatState.quoteText}」`,
+    recentMain ? `主对话最近上下文参考：\n${recentMain}` : ""
+  ].filter(Boolean).join("\n\n");
+
+  const apiMessages = snsSideChatState.messages
+    .filter((m) => m !== assistantMsg && !m.isError && String(m.content || "").trim())
+    .slice(-12)
+    .map((m) => ({ role: m.role, content: m.content }));
+
+  const effectiveModel = getEffectiveActiveModelId();
+  const handle = aiClient.chatStream({
+    systemPrompt,
+    messages: apiMessages,
+    model: effectiveModel || undefined,
+    contactId: activeContactId,
+    ephemeral: true,
+    onDelta: (contentDelta) => {
+      if (!isSnsSideChatOpen || !contentDelta) return;
+      assistantMsg.isThinking = false;
+      assistantMsg.content += contentDelta;
+      renderSnsSideChat(true);
+    }
+  });
+  snsSideChatState.streamCancel = handle.cancel;
+
+  const res = await handle.promise;
+  snsSideChatState.streamCancel = null;
+  snsSideChatState.busy = false;
+  if (!isSnsSideChatOpen) return;
+
+  if (!res?.ok) {
+    assistantMsg.isThinking = false;
+    if (res?.cancelled && assistantMsg.content.trim()) {
+      renderSnsSideChat(false);
+      return;
+    }
+    assistantMsg.isError = true;
+    assistantMsg.content = res?.cancelled ? "已停止生成" : (res?.error || "暂时没收到回复");
+    renderSnsSideChat(true);
+    return;
+  }
+
+  assistantMsg.isThinking = false;
+  const finalReply = stripHiddenTagsForStream(res.reply || assistantMsg.content || "").trim();
+  assistantMsg.content = finalReply || "（空回复）";
+  haptic("light");
+  renderSnsSideChat(true);
 }
 
 function renderSnsQuoteStack() {
@@ -3458,6 +3683,7 @@ function initSnsSwipeGestures() {
   const sidebar = document.getElementById("sns-sidebar");
   const memDrawer = document.getElementById("sns-memory-drawer");
   const modal = document.getElementById("sns-contact-modal");
+  const sideChat = document.getElementById("sns-sidechat-sheet");
   const backdrop = document.getElementById("sns-backdrop");
   if (!viewSns || !sidebar) return;
 
@@ -3474,6 +3700,10 @@ function initSnsSwipeGestures() {
       modal.classList.remove("is-dragging");
       modal.style.transform = "";
     }
+    if (sideChat) {
+      sideChat.classList.remove("is-dragging");
+      sideChat.style.transform = "";
+    }
     if (backdrop) {
       backdrop.classList.remove("is-dragging");
       backdrop.style.opacity = "";
@@ -3489,7 +3719,9 @@ function initSnsSwipeGestures() {
     const x0 = t.clientX;
     const y0 = t.clientY;
     let candidate = null;
-    if (snsContactModalMode) {
+    if (isSnsSideChatOpen) {
+      if (target.closest(".sns-sidechat-head")) candidate = "close-sidechat";
+    } else if (snsContactModalMode) {
       if (target.closest(".sns-modal-head")) candidate = "close-modal";
     } else if (isSnsSidebarOpen) {
       // Decouple gestures: touching a thread row belongs to row-level swipe-left-to-delete.
@@ -3516,6 +3748,7 @@ function initSnsSwipeGestures() {
       sidebarW: sidebar.offsetWidth || 310,
       memW: memDrawer?.offsetWidth || 300,
       modalH: modal?.offsetHeight || 520,
+      sideChatH: sideChat?.offsetHeight || 520,
       progress: 0
     };
   }, { passive: true });
@@ -3530,9 +3763,9 @@ function initSnsSwipeGestures() {
 
     if (!g.mode) {
       if (Math.hypot(dx, dy) < 12) return;
-      if (g.candidate === "close-modal") {
+      if (g.candidate === "close-modal" || g.candidate === "close-sidechat") {
         if (dy <= 0 || Math.abs(dx) >= Math.abs(dy)) { g = null; return; }
-        g.mode = "close-modal";
+        g.mode = g.candidate;
       } else {
         if (Math.abs(dy) >= Math.abs(dx) * 0.9) { g = null; return; }
         if (g.candidate === "open-drawer") {
@@ -3555,6 +3788,7 @@ function initSnsSwipeGestures() {
         }
       }
       document.getElementById("sns-input")?.blur();
+      document.getElementById("sns-sidechat-input")?.blur();
       closeSnsComposerPopovers();
       if (backdrop) {
         backdrop.classList.remove("is-hidden");
@@ -3563,6 +3797,7 @@ function initSnsSwipeGestures() {
       if (g.mode === "open-sidebar" || g.mode === "close-sidebar") sidebar.classList.add("is-dragging");
       if ((g.mode === "open-memory" || g.mode === "close-memory") && memDrawer) memDrawer.classList.add("is-dragging");
       if (g.mode === "close-modal" && modal) modal.classList.add("is-dragging");
+      if (g.mode === "close-sidechat" && sideChat) sideChat.classList.add("is-dragging");
     }
 
     ev.preventDefault();
@@ -3591,6 +3826,11 @@ function initSnsSwipeGestures() {
       g.progress = p;
       modal.style.transform = `translateY(${Math.max(0, dy)}px)`;
       if (backdrop) backdrop.style.opacity = String(1 - p);
+    } else if (g.mode === "close-sidechat" && sideChat) {
+      const p = Math.max(0, Math.min(1, dy / Math.max(220, g.sideChatH * 0.55)));
+      g.progress = p;
+      sideChat.style.transform = `translateY(${Math.max(0, dy)}px)`;
+      if (backdrop) backdrop.style.opacity = String(1 - p);
     }
   }, { passive: false });
 
@@ -3600,7 +3840,9 @@ function initSnsSwipeGestures() {
     g = null;
     if (!state.mode) return;
     const dt = Math.max(1, Date.now() - state.t0);
-    const dist = state.mode === "close-modal" ? (state.lastY - state.y0) : Math.abs(state.lastX - state.x0);
+    const dist = (state.mode === "close-modal" || state.mode === "close-sidechat")
+      ? (state.lastY - state.y0)
+      : Math.abs(state.lastX - state.x0);
     const velocity = dist / dt;
     const shouldCommit = state.progress > 0.28 || (velocity > 0.35 && state.progress > 0.08);
     resetStyles();
@@ -5572,7 +5814,7 @@ function renderSns(scrollToBottom = false) {
   const isReady = Boolean(activeProfile?.hasApiKey && activeProfile?.model);
   if (dot) dot.classList.toggle("is-ready", isReady);
 
-  const hasOverlay = isSnsSidebarOpen || isSnsMemoryOpen || Boolean(snsContactModalMode);
+  const hasOverlay = isSnsSidebarOpen || isSnsMemoryOpen || isSnsSideChatOpen || Boolean(snsContactModalMode);
   if (backdrop) backdrop.classList.toggle("is-hidden", !hasOverlay);
   if (sidebar) {
     sidebar.classList.toggle("is-open", isSnsSidebarOpen);
@@ -5584,6 +5826,7 @@ function renderSns(scrollToBottom = false) {
     memDrawer.setAttribute("aria-hidden", String(!isSnsMemoryOpen));
     if (isSnsMemoryOpen) renderSnsMemoryDrawer();
   }
+  renderSnsSideChat(false);
   if (contactModal) {
     contactModal.classList.toggle("is-open", Boolean(snsContactModalMode));
     contactModal.setAttribute("aria-hidden", String(!snsContactModalMode));
@@ -5716,7 +5959,7 @@ function renderSns(scrollToBottom = false) {
     });
   }
   renderSnsModelTrigger();
-  renderSnsSelectionBar();
+  renderSnsSelectionPopover();
   renderSnsQuoteStack();
   ensureT3RunPolling();
 }
@@ -6791,29 +7034,71 @@ function bindEvents() {
     }
   });
 
-  const addSelQuoteBtn = document.getElementById("btn-sns-add-selection-quote");
-  if (addSelQuoteBtn) {
-    // Prevent mousedown/touchstart from clearing the active DOM text selection before click runs.
-    addSelQuoteBtn.addEventListener("pointerdown", (ev) => ev.preventDefault());
-    addSelQuoteBtn.addEventListener("click", () => {
-      if (!snsSelectionDraft?.text) return;
-      const draft = { ...snsSelectionDraft };
-      addSnsPendingQuote({
-        senderName: draft.senderName,
-        rawText: draft.text,
-        focusInput: false
-      });
-      snsSelectionDraft = null;
-      renderSnsSelectionBar();
-      try { window.getSelection?.()?.removeAllRanges?.(); } catch {}
-    });
+  const selQuoteBtn = document.getElementById("btn-sns-sel-quote");
+  if (selQuoteBtn) {
+    selQuoteBtn.addEventListener("pointerdown", (ev) => ev.preventDefault());
+    selQuoteBtn.addEventListener("click", () => triggerSnsSelectionAction("quote"));
+  }
+  const selSideChatBtn = document.getElementById("btn-sns-sel-sidechat");
+  if (selSideChatBtn) {
+    selSideChatBtn.addEventListener("pointerdown", (ev) => ev.preventDefault());
+    selSideChatBtn.addEventListener("click", () => triggerSnsSelectionAction("sidechat"));
   }
 
-  document.addEventListener("selectionchange", () => {
-    if (currentView !== "sns") return;
-    if (snsSelectionTimer) clearTimeout(snsSelectionTimer);
-    snsSelectionTimer = setTimeout(inspectSnsTextSelection, 70);
+  onNativeEvent("snsSelectionAction", (payload) => {
+    const act = payload?.action === "sidechat" ? "sidechat" : "quote";
+    triggerSnsSelectionAction(act);
   });
+
+  document.getElementById("btn-close-sns-sidechat")?.addEventListener("click", () => {
+    haptic("light");
+    closeSnsSideChat();
+  });
+  document.getElementById("btn-sns-sidechat-clear")?.addEventListener("click", () => {
+    stopSnsSideChatStream();
+    snsSideChatState.messages = [];
+    haptic("light");
+    renderSnsSideChat(false);
+  });
+  const sideChatInput = document.getElementById("sns-sidechat-input");
+  if (sideChatInput) {
+    sideChatInput.addEventListener("input", () => autoResizeSnsInput(sideChatInput));
+    sideChatInput.addEventListener("keydown", (ev) => {
+      if (ev.key === "Enter" && !ev.shiftKey && !ev.isComposing && !("ontouchstart" in window)) {
+        ev.preventDefault();
+        document.getElementById("sns-sidechat-form")?.requestSubmit();
+      }
+    });
+  }
+  document.getElementById("sns-sidechat-form")?.addEventListener("submit", (ev) => {
+    ev.preventDefault();
+    if (snsSideChatState.busy) {
+      stopSnsSideChatStream();
+      renderSnsSideChat(false);
+      return;
+    }
+    const inp = document.getElementById("sns-sidechat-input");
+    const val = inp?.value.trim() || "";
+    if (!val) return;
+    inp.value = "";
+    autoResizeSnsInput(inp);
+    sendSnsSideChatMessage(val);
+  });
+
+  document.addEventListener("selectionchange", () => {
+    if (currentView !== "sns") {
+      syncNativeSelectionState(false);
+      return;
+    }
+    if (snsSelectionTimer) clearTimeout(snsSelectionTimer);
+    snsSelectionTimer = setTimeout(inspectSnsTextSelection, 60);
+  });
+
+  document.getElementById("sns-messages")?.addEventListener("scroll", () => {
+    if (!isNativeIOS() && snsSelectionDraft) {
+      document.getElementById("sns-selection-popover")?.classList.add("is-hidden");
+    }
+  }, { passive: true });
 
   document.getElementById("sns-messages")?.addEventListener("click", (ev) => {
     if (!ev.target.closest(".sns-quote-btn")) {

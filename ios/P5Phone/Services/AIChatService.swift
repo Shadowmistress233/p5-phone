@@ -486,6 +486,7 @@ final class AIChatService {
         contactId: String? = nil,
         threadId: String? = nil,
         newThread: Bool = false,
+        ephemeral: Bool = false,
         modelOverride: String? = nil,
         onDelta: @escaping @Sendable (_ contentDelta: String, _ thinkingDelta: String) -> Void
     ) async throws -> StreamChatResult {
@@ -496,7 +497,8 @@ final class AIChatService {
         let request = try completionRequest(
             profile, key: key, systemPrompt: systemPrompt, messages: messages,
             test: false, stream: true, sessionId: sessionId,
-            contactId: contactId, threadId: threadId, newThread: newThread, modelOverride: modelOverride
+            contactId: contactId, threadId: threadId, newThread: newThread,
+            ephemeral: ephemeral, modelOverride: modelOverride
         )
 
         var reply = ""
@@ -785,7 +787,8 @@ final class AIChatService {
     private func completionRequest(
         _ config: Profile, key: String, systemPrompt: String, messages: [[String: String]],
         test: Bool, stream: Bool = false, sessionId: String? = nil,
-        contactId: String? = nil, threadId: String? = nil, newThread: Bool = false, modelOverride: String? = nil
+        contactId: String? = nil, threadId: String? = nil, newThread: Bool = false,
+        ephemeral: Bool = false, modelOverride: String? = nil
     ) throws -> URLRequest {
         let effectiveModel = nonEmpty(modelOverride) ?? config.model
         var request = URLRequest(url: try endpoint(config, stream: stream), timeoutInterval: 120)
@@ -807,6 +810,9 @@ final class AIChatService {
             }
             if newThread {
                 request.setValue("1", forHTTPHeaderField: "X-T3-New-Thread")
+            }
+            if ephemeral {
+                request.setValue("1", forHTTPHeaderField: "X-Navi-Ephemeral")
             }
         }
 
