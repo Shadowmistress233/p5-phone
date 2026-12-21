@@ -11,6 +11,7 @@ import {
   buildBoundedContextMessages,
   stripHiddenTagsForStream,
   applyMemoryOps,
+  parseStructuredAssistantText,
   buildNaviSystemPrompt,
   buildLocalDemoResponse,
   createAIClient
@@ -3655,10 +3656,23 @@ function shortProjectLabel(projectPath) {
 }
 
 function stripBridgePromptPrefix(text) {
-  return String(text || "")
+  let cleaned = String(text || "")
     .replace(/^<SYSTEM>[\s\S]*?<\/SYSTEM>\s*/, "")
     .replace(/^\[此刻(?:状态)?\][^\n]*\n\n/, "")
     .trim();
+  const convMatch = cleaned.match(/^<CONVERSATION>\s*([\s\S]*?)\s*<\/CONVERSATION>(?:\s*(?:回复最新 \[User\] 消息：|Reply to the latest \[User\] message:))?\s*$/);
+  if (convMatch) {
+    const body = convMatch[1];
+    const parts = body.split(/\n\n(?=\[(?:User|Assistant)\]:\s)/);
+    for (let i = parts.length - 1; i >= 0; i -= 1) {
+      const m = parts[i].match(/^\[User\]:\s*([\s\S]+)$/);
+      if (m) {
+        cleaned = m[1].trim();
+        break;
+      }
+    }
+  }
+  return cleaned;
 }
 
 function convertRemoteMessagesToBubbles(remoteMessages, isNavi) {

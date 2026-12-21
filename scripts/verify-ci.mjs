@@ -85,6 +85,27 @@ if (missingIds.length === 0) {
   fail(`Missing DOM IDs in index.html: ${missingIds.join(", ")}`);
 }
 
+// 3b. Cross-module ES import integrity (catches unimported helper calls that `node --check` misses)
+const appImportHead = appText.slice(0, 1600);
+const missingImports = [];
+for (const modFile of ["sns-ai.js", "native-bridge.js", "map-svg.js"]) {
+  const modSrc = fs.readFileSync(path.join(ROOT, modFile), "utf8");
+  const exported = [...modSrc.matchAll(/export\s+(?:async\s+)?(?:function|const|let)\s+([A-Za-z0-9_]+)/g)].map((m) => m[1]);
+  for (const name of exported) {
+    const used = new RegExp(`\\b${name}\\b`).test(appText);
+    const imported = new RegExp(`\\b${name}\\b`).test(appImportHead);
+    const localDecl = new RegExp(`(?:function|const|let|var)\\s+${name}\\b`).test(appText);
+    if (used && !imported && !localDecl) {
+      missingImports.push(`${name} (from ${modFile})`);
+    }
+  }
+}
+if (missingImports.length === 0) {
+  pass("ES module imports intact in app.js");
+} else {
+  fail(`Missing ES imports in app.js: ${missingImports.join(", ")}`);
+}
+
 // 4. AGENTS.md guardrails (prevent known regressions)
 if (/--font-sans:\s*"MiSans",\s*"PingFang SC"/.test(cssText) && !/Noto Sans SC/.test(cssText)) {
   pass("Guardrail: MiSans (real weights) + PingFang SC fallback is active");
