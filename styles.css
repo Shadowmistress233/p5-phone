@@ -4652,6 +4652,34 @@ a {
   margin-top: 0;
 }
 
+/* KaTeX LaTeX Math Rendering inside AI & Side Chat Bubbles */
+.md-math-block {
+  margin: 8px 0;
+  padding: 4px 2px;
+  overflow-x: auto;
+  overflow-y: hidden;
+  max-width: 100%;
+  -webkit-overflow-scrolling: touch;
+  scrollbar-width: none;
+}
+
+.md-math-block::-webkit-scrollbar {
+  display: none;
+}
+
+.md-math-block .katex-display {
+  margin: 0;
+}
+
+.md-math-inline .katex {
+  font-size: 1.03em;
+}
+
+.sns-bubble-ai .katex,
+.sns-sidechat-row.is-ai .sns-sidechat-bubble .katex {
+  color: #131319;
+}
+
 /* Visual Phase Review Card inside Navi Bubble (Mini Radar + 5 Stat Bars) */
 .sns-review-visual {
   display: grid;

@@ -2870,34 +2870,65 @@ function getNaviGreetingLines(snapshot) {
   return [slotGreet + secondLine];
 }
 
+function renderKatexMath(rawTex, displayMode = false) {
+  const tex = String(rawTex || "").trim();
+  if (!tex) return "";
+  if (typeof window !== "undefined" && window.katex && typeof window.katex.renderToString === "function") {
+    try {
+      return window.katex.renderToString(tex, {
+        displayMode: Boolean(displayMode),
+        throwOnError: false,
+        strict: false,
+        trust: false,
+        output: "html"
+      });
+    } catch {
+      // Fall through to escaped fallback
+    }
+  }
+  return displayMode
+    ? `<pre class="md-code-block"><code>${escapeHtml(tex)}</code></pre>`
+    : `<code>${escapeHtml(tex)}</code>`;
+}
+
 function formatInlineMarkdown(raw) {
-  let s = escapeHtml(raw);
-  // Protect inline code spans first
-  const codeTokens = [];
-  s = s.replace(/`([^`\n]+)`/g, (_, code) => {
-    const idx = codeTokens.length;
-    codeTokens.push(`<code>${code}</code>`);
-    return `\u0000CODE${idx}\u0000`;
+  const tokens = [];
+  const stash = (html) => {
+    const idx = tokens.length;
+    tokens.push(html);
+    return `\u0000TOK${idx}\u0000`;
+  };
+
+  let src = String(raw || "");
+  // 1. Protect inline code spans first (never parse LaTeX or markdown inside code)
+  src = src.replace(/`([^`\n]+)`/g, (_, code) => stash(`<code>${escapeHtml(code)}</code>`));
+
+  // 2. Protect inline LaTeX: \( ... \) and $ ... $ (guarding against currency like "$5 and $12")
+  src = src.replace(/\\\((.+?)\\\)/g, (_, tex) => {
+    if (!tex.trim()) return _;
+    return stash(`<span class="md-math-inline">${renderKatexMath(tex, false)}</span>`);
   });
-  // Clean Markdown links: local file:// or /abs/path render as compact inline code labels; http(s) as clickable links.
+  src = src.replace(/(^|[^\\$])\$(?!\s)([^$\n]+?)(?<!\s)\$(?!\d)/g, (full, prefix, tex) => {
+    if (!tex.trim()) return full;
+    return `${prefix}${stash(`<span class="md-math-inline">${renderKatexMath(tex, false)}</span>`)}`;
+  });
+
+  // 3. Escape remaining plain text, then format links, bold, italic
+  let s = escapeHtml(src);
   s = s.replace(/\[([^\]\n]+)\]\(([^)\s]+)\)/g, (full, label, href) => {
     const cleanHref = href.replace(/&amp;/g, "&");
     if (/^https?:\/\//i.test(cleanHref)) {
-      const idx = codeTokens.length;
-      codeTokens.push(`<a class="md-link" href="${href}" target="_blank" rel="noopener noreferrer">${label}</a>`);
-      return `\u0000CODE${idx}\u0000`;
+      return stash(`<a class="md-link" href="${href}" target="_blank" rel="noopener noreferrer">${label}</a>`);
     }
     if (/^(file:\/\/|\/)/i.test(cleanHref)) {
-      const idx = codeTokens.length;
-      codeTokens.push(`<code>${label}</code>`);
-      return `\u0000CODE${idx}\u0000`;
+      return stash(`<code>${label}</code>`);
     }
     return full;
   });
   s = s.replace(/\*\*([^*\n]+)\*\*/g, "<strong>$1</strong>");
   s = s.replace(/__([^_\n]+)__/g, "<strong>$1</strong>");
   s = s.replace(/(^|[^*])\*([^*\n]+)\*(?!\*)/g, "$1<em>$2</em>");
-  s = s.replace(/\u0000CODE(\d+)\u0000/g, (_, i) => codeTokens[Number(i)] || "");
+  s = s.replace(/\u0000TOK(\d+)\u0000/g, (_, i) => tokens[Number(i)] || "");
   return s;
 }
 
@@ -2905,22 +2936,47 @@ function renderSafeMarkdown(text) {
   const src = String(text || "").replace(/\r\n/g, "\n").trim();
   if (!src) return "";
 
-  // Extract fenced code blocks first
-  const segments = [];
+  // 1. Extract fenced code blocks first
+  const codeSegments = [];
   const fenceRe = /```(?:[a-zA-Z0-9_-]+)?\n([\s\S]*?)```/g;
   let lastIdx = 0;
   let match;
   while ((match = fenceRe.exec(src)) !== null) {
-    if (match.index > lastIdx) segments.push({ type: "md", text: src.slice(lastIdx, match.index) });
-    segments.push({ type: "code", text: match[1].replace(/\n$/, "") });
+    if (match.index > lastIdx) codeSegments.push({ type: "md", text: src.slice(lastIdx, match.index) });
+    codeSegments.push({ type: "code", text: match[1].replace(/\n$/, "") });
     lastIdx = fenceRe.lastIndex;
   }
-  if (lastIdx < src.length) segments.push({ type: "md", text: src.slice(lastIdx) });
+  if (lastIdx < src.length) codeSegments.push({ type: "md", text: src.slice(lastIdx) });
+
+  // 2. Inside non-code segments, extract display math blocks ($$...$$ and \[...\])
+  const segments = [];
+  const displayMathRe = /(?<!\\)\$\$([\s\S]+?)(?<!\\)\$\$|\\\[([\s\S]+?)\\\]/g;
+  for (const seg of codeSegments) {
+    if (seg.type !== "md") {
+      segments.push(seg);
+      continue;
+    }
+    let mLast = 0;
+    let mMatch;
+    displayMathRe.lastIndex = 0;
+    while ((mMatch = displayMathRe.exec(seg.text)) !== null) {
+      const tex = (mMatch[1] ?? mMatch[2] ?? "").trim();
+      if (!tex) continue;
+      if (mMatch.index > mLast) segments.push({ type: "md", text: seg.text.slice(mLast, mMatch.index) });
+      segments.push({ type: "math", text: tex });
+      mLast = displayMathRe.lastIndex;
+    }
+    if (mLast < seg.text.length) segments.push({ type: "md", text: seg.text.slice(mLast) });
+  }
 
   const out = [];
   for (const seg of segments) {
     if (seg.type === "code") {
       out.push(`<pre class="md-code-block"><code>${escapeHtml(seg.text)}</code></pre>`);
+      continue;
+    }
+    if (seg.type === "math") {
+      out.push(`<div class="md-math-block">${renderKatexMath(seg.text, true)}</div>`);
       continue;
     }
 
@@ -2993,8 +3049,8 @@ function renderSafeMarkdown(text) {
 function splitBubbleLines(text) {
   const cleaned = String(text || "").replace(/\r\n/g, "\n").trim();
   if (!cleaned) return [""];
-  // Never shatter markdown lists, headings, or code blocks into fragmented bubbles!
-  if (/(^|\n)\s*([-*•]|\d+[.)]|#{1,3}\s|```)/.test(cleaned)) {
+  // Never shatter markdown lists, headings, code blocks, or display LaTeX into fragmented bubbles!
+  if (/(^|\n)\s*([-*•]|\d+[.)]|#{1,3}\s|```|\$\$|\\\[)/.test(cleaned)) {
     return [cleaned];
   }
   const paragraphs = cleaned.split(/\n{2,}/).map((s) => s.trim()).filter(Boolean);

@@ -1,8 +1,10 @@
-const CACHE_NAME = "p5-phone-v39";
+const CACHE_NAME = "p5-phone-v40";
 const ASSETS = [
   "./",
   "./index.html",
   "./styles.css",
+  "./assets/katex/katex.min.css",
+  "./assets/katex/katex.min.js",
   "./app.js",
   "./map-svg.js",
   "./sns-ai.js",
