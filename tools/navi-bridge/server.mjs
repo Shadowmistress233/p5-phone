@@ -1113,6 +1113,82 @@ async function ensureT3ProjectRegistered(projectPath, title, { signal } = {}) {
   return { aborted: false, existed: false };
 }
 
+function parseSkillFrontmatter(rawText, fallbackName) {
+  const src = String(rawText || "");
+  const fmMatch = src.match(/^---\s*\r?\n([\s\S]*?)\r?\n---/);
+  let name = fallbackName;
+  let description = "";
+  if (fmMatch) {
+    const fm = fmMatch[1];
+    const nameMatch = fm.match(/^name:\s*(.+)$/m);
+    if (nameMatch) {
+      name = nameMatch[1].trim().replace(/^["']|["']$/g, "");
+    }
+    const descMatch = fm.match(/^description:\s*(.+)$/m);
+    if (descMatch) {
+      description = descMatch[1].trim().replace(/^["']|["']$/g, "");
+    }
+  }
+  return {
+    name: String(name || fallbackName).trim().slice(0, 48),
+    description: String(description || "").replace(/\s+/g, " ").trim().slice(0, 140)
+  };
+}
+
+function listSkillsForProject(projectPath) {
+  const home = os.homedir();
+  const dirs = [];
+  if (projectPath) {
+    dirs.push({ dir: path.join(projectPath, ".agents", "skills"), scope: "project" });
+    dirs.push({ dir: path.join(projectPath, ".claude", "skills"), scope: "project" });
+  }
+  dirs.push({ dir: path.join(home, ".gemini", "config", "skills"), scope: "global" });
+  dirs.push({ dir: path.join(home, ".agents", "skills"), scope: "global" });
+  dirs.push({ dir: path.join(home, ".codex", "skills"), scope: "global" });
+
+  const byName = new Map();
+  for (const { dir, scope } of dirs) {
+    let entries;
+    try {
+      entries = fs.readdirSync(dir, { withFileTypes: true });
+    } catch {
+      continue;
+    }
+    for (const entry of entries) {
+      if (!entry.name || entry.name.startsWith(".")) continue;
+      const skillDir = path.join(dir, entry.name);
+      const skillFile = path.join(skillDir, "SKILL.md");
+      try {
+        if (!fs.statSync(skillDir).isDirectory()) continue;
+        if (!fs.statSync(skillFile).isFile()) continue;
+        const fd = fs.openSync(skillFile, "r");
+        let head = "";
+        try {
+          const buf = Buffer.alloc(2048);
+          const n = fs.readSync(fd, buf, 0, buf.length, 0);
+          head = buf.subarray(0, n).toString("utf8");
+        } finally {
+          fs.closeSync(fd);
+        }
+        const parsed = parseSkillFrontmatter(head, entry.name);
+        if (!parsed.name || byName.has(parsed.name)) continue;
+        byName.set(parsed.name, {
+          name: parsed.name,
+          description: parsed.description,
+          scope
+        });
+      } catch {
+        // Skip unreadable or broken symlink skill entries.
+      }
+    }
+  }
+
+  return [...byName.values()].sort((a, b) => {
+    if (a.scope !== b.scope) return a.scope === "project" ? -1 : 1;
+    return a.name.localeCompare(b.name, "en");
+  });
+}
+
 function normalizeThreadSummary(t) {
   return {
     threadId: String(t?.threadId || ""),
@@ -2420,6 +2496,22 @@ const server = http.createServer(async (req, res) => {
           runId: dispatched.runId,
           status: "running",
           model: parsed.displayModel
+        });
+        return;
+      }
+
+      // 5. Project & Global Skills Discovery (for SNS `/` skill picker)
+      if (req.method === "GET" && t3Route === "/t3/skills") {
+        const rawCid = url.searchParams.get("contactId") || "";
+        const cid = rawCid ? validateSafeId(rawCid, "contact id") : "";
+        const contact = getContactById(cid);
+        if (!contact) {
+          sendJson(404, { error: { message: "Contact not found" } });
+          return;
+        }
+        sendJson(200, {
+          contactId: contact.id,
+          skills: listSkillsForProject(contact.projectPath)
         });
         return;
       }
