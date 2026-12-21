@@ -218,7 +218,7 @@ function checkAuth(req) {
 
 function setCors(res) {
   res.setHeader("Access-Control-Allow-Origin", "*");
-  res.setHeader("Access-Control-Allow-Headers", "Authorization, Content-Type, X-T3-Thread-Id, X-Navi-Session, X-T3-New-Thread, X-T3-Contact-Id");
+  res.setHeader("Access-Control-Allow-Headers", "Authorization, Content-Type, X-T3-Thread-Id, X-Navi-Session, X-T3-New-Thread, X-T3-Contact-Id, X-Navi-Ephemeral");
   res.setHeader("Access-Control-Expose-Headers", "X-T3-Thread-Id");
   res.setHeader("Access-Control-Allow-Methods", "GET, POST, PATCH, DELETE, OPTIONS");
 }
@@ -491,6 +491,31 @@ function parseBackendModel(rawModel) {
   return { backend: "agy", model: cleaned };
 }
 
+function resolveEphemeralRoute(parsed) {
+  const canAgy = Boolean(findInPath(AGY_BIN));
+  const canCodex = Boolean(findInPath(CODEX_BIN));
+  const p = String(parsed?.provider || "").toLowerCase();
+  const m = String(parsed?.model || "").trim();
+
+  if (p === "codex" && canCodex) {
+    return { backend: "codex", model: m || "gpt-6.2-sol" };
+  }
+  if (canAgy) {
+    if (!m || parsed?.isDefault) {
+      return { backend: "agy", model: "gemini-helium-medium" };
+    }
+    const lower = m.toLowerCase();
+    if (lower.includes("helium")) return { backend: "agy", model: "gemini-helium-medium" };
+    if (lower.includes("neon")) return { backend: "agy", model: "gemini-4-neon-medium" };
+    if (lower.includes("carbon")) return { backend: "agy", model: "gemini-4-carbon-medium" };
+    if (lower.includes("hydrogen")) return { backend: "agy", model: "gemini-4-hydrogen-medium" };
+    if (lower.includes("sonnet")) return { backend: "agy", model: "claude-sonnet-5-5-medium" };
+    if (lower.includes("opus")) return { backend: "agy", model: "claude-opus-5-5-medium" };
+    return { backend: "agy", model: "gemini-helium-medium" };
+  }
+  return null;
+}
+
 function makeSseChunk(id, model, delta, finishReason = null, extra = null) {
   const payload = {
     id,
@@ -511,7 +536,7 @@ function runAgy({ model, prompt, onDelta, onThinking, signal }) {
       "--output-format", "stream-json",
       "--mode", "plan",
       "--model", model,
-      "-p", prompt
+      `-p=${prompt}`
     ];
     const child = spawn(AGY_BIN, args, {
       cwd: ISOLATED_CWD,
@@ -2615,16 +2640,25 @@ const server = http.createServer(async (req, res) => {
 
     const rawModel = String(body.model || "").trim() || DEFAULT_MODEL;
     const parsed = parseBackendModel(rawModel);
-    const { backend, model } = parsed;
+    const ephemeralHeader = getHeaderString(req, "x-navi-ephemeral").trim().toLowerCase();
+    const isEphemeral = body.ephemeral === true || ephemeralHeader === "1" || ephemeralHeader === "true";
+    let { backend, model } = parsed;
 
-    if (T3_ONLY && backend !== "t3") {
-      res.writeHead(400, { "Content-Type": "application/json" });
-      res.end(JSON.stringify({ error: { message: "Only t3/* models are enabled on this bridge" } }));
-      return;
-    }
     if (parsed.invalid) {
       res.writeHead(400, { "Content-Type": "application/json" });
       res.end(JSON.stringify({ error: { message: parsed.invalid } }));
+      return;
+    }
+
+    if (isEphemeral && backend === "t3") {
+      const fastRoute = resolveEphemeralRoute(parsed);
+      if (fastRoute) {
+        backend = fastRoute.backend;
+        model = fastRoute.model;
+      }
+    } else if (T3_ONLY && backend !== "t3") {
+      res.writeHead(400, { "Content-Type": "application/json" });
+      res.end(JSON.stringify({ error: { message: "Only t3/* models are enabled on this bridge" } }));
       return;
     }
 
@@ -2749,6 +2783,10 @@ const server = http.createServer(async (req, res) => {
         let emittedTid = null;
         const out = await runBackend({
           onThreadId: (tid) => {
+            if (isEphemeral && tid) {
+              hideT3ThreadId(tid);
+              return;
+            }
             if (tid && tid !== emittedTid && canWrite(res)) {
               emittedTid = tid;
               res.write(makeSseChunk(completionId, rawModel, {}, null, { t3_thread_id: tid }));
