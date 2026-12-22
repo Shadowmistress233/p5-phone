@@ -280,17 +280,20 @@ async function runBrowserSmoke(outDir) {
     await waitFor(`document.querySelectorAll('#map-canvas-wrap .map-node').length >= 5`);
     await snap("02-map.png");
 
-    await evalJS(`document.querySelector('.nav-item[data-view="sns"]').click();`);
-    await waitFor(`document.querySelectorAll('.sns-bubble-ai').length > 0`);
-    await snap("03-sns.png");
-
     await evalJS(`document.querySelector('.nav-item[data-view="status"]').click();`);
     await waitFor(`document.querySelectorAll('.stat-seg-track').length === 5`);
-    await snap("04-status.png");
+    await snap("03-status.png");
 
     await evalJS(`document.getElementById('btn-open-settings').click();`);
     await waitFor(`document.getElementById('view-settings').classList.contains('is-active')`);
-    await snap("05-settings.png");
+    await snap("04-settings.png");
+
+    // Enable SNS Labs switch from Settings and verify SNS tab appears and renders cleanly
+    await evalJS(`document.getElementById('btn-sns-lab-toggle').click();`);
+    await waitFor(`!document.getElementById('nav-item-sns').classList.contains('is-hidden')`);
+    await evalJS(`document.getElementById('nav-item-sns').click();`);
+    await waitFor(`document.querySelectorAll('.sns-bubble-ai').length > 0`);
+    await snap("05-sns.png");
 
     if (pageErrors.length === 0) {
       pass("Browser runtime: zero uncaught exceptions across 5 views");

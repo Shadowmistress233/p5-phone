@@ -3845,122 +3845,286 @@ a {
 }
 
 /* ==========================================================================
-   SUB-VIEW: P5 SYSTEM TIERED SETTINGS
+   SUB-VIEW: P5 FRAMELESS SETTINGS (PLAN B: PURE BLACK + RAZOR CRIMSON BLADE)
    ========================================================================== */
 .view-settings {
-  padding: calc(env(safe-area-inset-top, 16px) + 18px) 24px 36px;
-  gap: 24px;
+  padding: calc(env(safe-area-inset-top, 16px) + 12px) 0 36px;
+  gap: 0;
+  background: var(--bg);
 }
 
-.settings-top-tag {
-  font-family: var(--font-display);
-  font-size: 16px;
-  color: var(--fg-muted);
-  letter-spacing: 0.14em;
+.settings-topbar {
+  padding: 2px 18px 8px;
+  display: flex;
+  align-items: center;
+  justify-content: flex-start;
+  flex-shrink: 0;
+}
+
+.settings-back-btn {
+  width: 40px;
+  height: 40px;
+  margin-left: -8px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  color: rgba(255, 255, 255, 0.84);
+}
+
+.settings-back-btn svg {
+  width: 22px;
+  height: 22px;
+}
+
+.settings-back-btn:active {
+  color: #FFFFFF;
 }
 
 .settings-pane {
   display: flex;
   flex-direction: column;
-  gap: 24px;
+  gap: 22px;
   flex: 1;
+  padding: 0 22px;
+}
+
+#settings-home {
+  padding: 0;
+  gap: 0;
+}
+
+.settings-head-block {
+  display: flex;
+  flex-direction: column;
+}
+
+.settings-hero-title {
+  padding: 6px 24px 16px;
+  font-size: 34px;
+  font-weight: 800;
+  line-height: 1.05;
+  letter-spacing: 0.03em;
+  color: var(--fg);
+}
+
+.settings-blade {
+  width: 100%;
+  height: 14px;
+  display: block;
+  flex-shrink: 0;
 }
 
 .settings-sub-title {
-  font-size: 32px;
-  font-weight: 700;
-  line-height: 1.05;
+  font-size: 30px;
+  font-weight: 800;
+  line-height: 1.08;
+  letter-spacing: 0.02em;
   color: var(--fg);
 }
 
 .sys-menu-list {
   display: flex;
   flex-direction: column;
+  gap: 8px;
+  padding: 22px 16px 24px;
+}
+
+#settings-backup-pane .sys-menu-list {
+  padding: 4px 0 0;
 }
 
 .sys-menu-item {
+  position: relative;
   width: 100%;
   display: flex;
   align-items: center;
   justify-content: space-between;
   gap: 14px;
-  padding: 16px 8px 16px 6px;
-  border-bottom: 1px solid #1E1E27;
-  border-left: 3px solid transparent;
+  min-height: 54px;
+  padding: 13px 16px;
+  border: none;
   text-align: left;
   cursor: pointer;
-  transition: transform 0.1s ease, background 0.12s ease, border-color 0.12s ease;
+  color: var(--fg);
+  transition: opacity 0.12s ease;
 }
 
 .sys-menu-item:active {
-  background: linear-gradient(96deg, rgba(230, 0, 18, 0.28) 0%, rgba(230, 0, 18, 0.04) 88%);
-  border-left-color: var(--red);
-  transform: translateX(4px);
+  opacity: 0.72;
+}
+
+.sys-menu-item.is-focus {
+  color: var(--bg);
+  padding: 14px 18px;
+}
+
+.sys-menu-item.is-focus::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  background: #FFFFFF;
+  clip-path: polygon(0 3px, 100% 0, 97.8% 100%, 1.2% 96%);
+  z-index: 0;
+}
+
+.sys-menu-item.is-focus > * {
+  position: relative;
+  z-index: 1;
 }
 
 .sys-menu-left {
   display: inline-flex;
   align-items: center;
-  gap: 14px;
+  gap: 13px;
   min-width: 0;
 }
 
-.sys-menu-art {
-  width: 44px;
-  height: 44px;
-  object-fit: contain;
+.sys-menu-ico {
+  width: 21px;
+  height: 21px;
+  color: rgba(255, 255, 255, 0.78);
   flex-shrink: 0;
-  display: block;
+}
+
+.sys-menu-item.is-focus .sys-menu-ico {
+  color: var(--bg);
+}
+
+.sys-menu-title {
+  font-size: 18.5px;
+  font-weight: 700;
+  color: inherit;
+  letter-spacing: 0.02em;
+}
+
+.sys-menu-right {
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+  flex-shrink: 0;
+}
+
+.sys-diamond {
+  width: 7px;
+  height: 7px;
+  background: #FFFFFF;
+  transform: rotate(45deg);
+  opacity: 0;
+  transition: opacity 0.14s ease;
+}
+
+.sys-diamond.is-ready {
+  opacity: 1;
+}
+
+.sys-menu-item.is-focus .sys-diamond {
+  background: var(--bg);
+}
+
+.sys-menu-chev {
+  width: 15px;
+  height: 15px;
+  color: rgba(255, 255, 255, 0.3);
+  flex-shrink: 0;
+}
+
+.sys-menu-item.is-focus .sys-menu-chev {
+  color: var(--bg);
+}
+
+.sys-menu-arrow {
+  font-size: 18px;
+  font-weight: 700;
+  color: rgba(255, 255, 255, 0.34);
 }
 
 .sys-status-dot {
-  width: 8px;
-  height: 8px;
+  width: 7px;
+  height: 7px;
   border-radius: 999px;
   background: var(--red);
   flex-shrink: 0;
 }
 
 .sys-status-dot.is-ready {
-  background: #2FD668;
+  background: #38D39F;
 }
 
-.sys-menu-item:last-child {
-  border-bottom: none;
-}
-
-.sys-menu-title {
-  font-size: 22px;
-  font-weight: 900;
-  color: var(--fg);
-  letter-spacing: 0.02em;
-}
-
-.sys-menu-item:active .sys-menu-title {
-  color: var(--red);
-}
-
-.sys-menu-right {
+/* Flat P5 Geometric Switch (44x44 touch hit area, sole interactive red on Settings) */
+.p5-sw-hit {
+  min-width: 44px;
+  min-height: 44px;
+  margin: -11px 0;
   display: inline-flex;
   align-items: center;
-  gap: 8px;
-  min-width: 0;
+  justify-content: flex-end;
 }
 
-.sys-menu-sub {
-  font-size: 13px;
-  font-weight: 700;
-  color: var(--fg-dim);
-  max-width: 170px;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+.p5-sw {
+  width: 44px;
+  height: 22px;
+  background: rgba(255, 255, 255, 0.18);
+  padding: 3px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: flex-start;
+  transition: background 0.16s ease;
 }
 
-.sys-menu-arrow {
-  font-size: 20px;
-  font-weight: 900;
-  color: var(--fg-muted);
+.p5-sw.is-on {
+  background: var(--red);
+  justify-content: flex-end;
+}
+
+.p5-sw-knob {
+  width: 16px;
+  height: 16px;
+  background: #FFFFFF;
+}
+
+/* Borderless spatial indentation when SNS Labs is ON */
+.sys-labs-sub {
+  padding-left: 34px;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.sys-sub-item {
+  min-height: 46px;
+  padding: 10px 14px;
+}
+
+.sys-sub-item .sys-menu-title {
+  font-size: 16px;
+  font-weight: 600;
+  color: rgba(255, 255, 255, 0.8);
+}
+
+.sys-avatar-mini {
+  width: 24px;
+  height: 24px;
+  object-fit: contain;
+  flex-shrink: 0;
+  display: block;
+}
+
+/* Restrained flat primary button & clean underline focus inside Settings sub-pages */
+.view-settings .slash-cta {
+  clip-path: none;
+  background: #FFFFFF;
+  color: var(--bg);
+  font-weight: 800;
+  padding: 12px 24px;
+}
+
+.view-settings .line-input:focus {
+  border-bottom-color: #FFFFFF;
+}
+
+.view-settings .plain-link-danger {
+  color: rgba(255, 255, 255, 0.48);
 }
 
 .sys-profiles-ul {

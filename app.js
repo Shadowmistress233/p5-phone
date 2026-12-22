@@ -293,6 +293,14 @@ let snsSideChatState = {
   streamCancel: null
 };
 const DAILY_MISSION_CACHE_KEY = "p5-phone-daily-mission-v1";
+const SNS_LAB_STORAGE_KEY = "p5-phone-lab-sns-v1";
+let isSnsLabEnabled = (() => {
+  try {
+    return localStorage.getItem(SNS_LAB_STORAGE_KEY) === "1";
+  } catch {
+    return false;
+  }
+})();
 let dailyMissionCache = (() => {
   try {
     const parsed = JSON.parse(localStorage.getItem(DAILY_MISSION_CACHE_KEY) || "null");
@@ -5409,6 +5417,28 @@ function syncSettingsApiSection() {
   }
 }
 
+function syncSnsLabUI() {
+  const navSns = document.getElementById("nav-item-sns");
+  const labBtn = document.getElementById("btn-sns-lab-toggle");
+  const labSw = document.getElementById("sns-lab-switch");
+  const labSub = document.getElementById("sns-labs-sub");
+  if (navSns) navSns.classList.toggle("is-hidden", !isSnsLabEnabled);
+  if (labBtn) labBtn.setAttribute("aria-checked", String(isSnsLabEnabled));
+  if (labSw) labSw.classList.toggle("is-on", isSnsLabEnabled);
+  if (labSub) labSub.classList.toggle("is-hidden", !isSnsLabEnabled);
+}
+
+function setSnsLabEnabled(enabled) {
+  isSnsLabEnabled = Boolean(enabled);
+  try {
+    localStorage.setItem(SNS_LAB_STORAGE_KEY, isSnsLabEnabled ? "1" : "0");
+  } catch {}
+  if (!isSnsLabEnabled && settingsReturnView === "sns") {
+    settingsReturnView = "status";
+  }
+  syncSnsLabUI();
+}
+
 function renderSettings() {
   const panes = {
     home: document.getElementById("settings-home"),
@@ -5422,41 +5452,17 @@ function renderSettings() {
     if (el) el.classList.toggle("is-hidden", key !== settingsPage);
   }
 
-  const pageTag = document.getElementById("settings-page-title");
-  if (pageTag) {
-    pageTag.textContent = settingsPage === "home" ? "SYSTEM"
-      : settingsPage === "api-list" ? "NAVI"
-      : settingsPage === "api-edit" ? "CONFIG"
-      : settingsPage === "sync" ? "SYNC"
-      : settingsPage === "ios" ? "IOS"
-      : "BACKUP";
-  }
+  syncSnsLabUI();
 
-  // Update Home menu summaries (status dot + short alias, zero raw technical URLs)
+  // Graphic-only status diamonds (zero filler micro-text)
   const active = getActiveAIProfile();
-  const apiSum = document.getElementById("sys-api-summary");
   const apiDot = document.getElementById("sys-api-dot");
   const isApiReady = Boolean(active?.hasApiKey && active?.model);
   if (apiDot) apiDot.classList.toggle("is-ready", isApiReady);
-  if (apiSum) {
-    if (isApiReady) {
-      const shortName = String(active.name || "已连接").replace(/\.[a-z0-9.-]+$/i, "").slice(0, 10);
-      apiSum.textContent = shortName || "已连接";
-    } else if (active?.hasApiKey) {
-      apiSum.textContent = "待选模型";
-    } else {
-      apiSum.textContent = "未连接";
-    }
-  }
+
   const syncDot = document.getElementById("sys-sync-dot");
-  const syncSum = document.getElementById("sys-sync-summary");
   const syncReady = isCloudSyncEnabled();
   if (syncDot) syncDot.classList.toggle("is-ready", syncReady);
-  if (syncSum) {
-    if (isCloudSyncing) syncSum.textContent = "同步中";
-    else if (syncReady) syncSum.textContent = syncMeta.version > 0 ? `v${syncMeta.version}` : "已配对";
-    else syncSum.textContent = "未配对";
-  }
 
   const iosBtn = document.getElementById("sys-go-ios");
   if (iosBtn) iosBtn.classList.toggle("is-hidden", !isNativeIOS());
@@ -6691,6 +6697,12 @@ function bindEvents() {
     renderSettings();
   });
 
+  document.getElementById("btn-sns-lab-toggle").addEventListener("click", () => {
+    setSnsLabEnabled(!isSnsLabEnabled);
+    haptic("selection");
+    renderSettings();
+  });
+
   document.getElementById("sys-go-sync").addEventListener("click", () => {
     settingsPage = "sync";
     syncStatusText = "";
@@ -7368,7 +7380,11 @@ function applyHashRoute() {
     deleteConfirmArmed = false;
     switchView("quest");
   } else if (hash === "sns") {
-    switchView("sns");
+    if (!isSnsLabEnabled) {
+      switchView("today");
+    } else {
+      switchView("sns");
+    }
   } else if (hash === "settings") {
     openSettingsView("status");
   } else if (hash === "status") {
@@ -7838,6 +7854,7 @@ async function init() {
   lastClockSignature = `${bjNow.dateKey}-${getSlotIndexByHour(bjNow.hour)}`;
 
   ensureLocationActivities();
+  syncSnsLabUI();
   window.addEventListener("hashchange", applyHashRoute);
   applyHashRoute();
   syncNaviAvatarImgs();

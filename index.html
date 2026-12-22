@@ -442,76 +442,88 @@
       </div>
     </section>
 
-    <!-- SUB-VIEW: P5 SYSTEM SETTINGS (TIERED MENU — ZERO FORM OVERLOAD) -->
+    <!-- SUB-VIEW: P5 FRAMELESS SETTINGS (PLAN B: PURE BLACK + CRIMSON BLADE + ZERO MICRO-TEXT) -->
     <section id="view-settings" class="view view-settings" aria-label="设置">
-      <header class="quest-sub-bar">
-        <button type="button" id="btn-settings-back" class="plain-link">‹ 返回</button>
-        <span id="settings-page-title" class="settings-top-tag">SYSTEM</span>
+      <header class="settings-topbar">
+        <button type="button" id="btn-settings-back" class="settings-back-btn" aria-label="返回">
+          <svg viewBox="0 0 256 256" aria-hidden="true"><path fill="currentColor" d="M165.66,202.34a8,8,0,0,1-11.32,11.32l-80-80a8,8,0,0,1,0-11.32l80-80a8,8,0,0,1,11.32,11.32L91.31,128Z"/></svg>
+        </button>
       </header>
 
-      <!-- LEVEL 1: P5 SYSTEM MAIN MENU -->
+      <!-- LEVEL 1: CLEAN P5 SETTINGS HOME -->
       <div id="settings-home" class="settings-pane">
-        <h1 class="giant-title">设置</h1>
+        <div class="settings-head-block">
+          <h1 class="settings-hero-title">设置</h1>
+          <svg class="settings-blade" viewBox="0 0 360 14" preserveAspectRatio="none" aria-hidden="true">
+            <polygon points="0,8 360,0 360,3 0,14" fill="#E60012"/>
+          </svg>
+        </div>
+
         <nav class="sys-menu-list" aria-label="设置菜单">
-          <button type="button" id="sys-go-api" class="sys-menu-item">
+          <button type="button" id="sys-go-sync" class="sys-menu-item is-focus">
             <span class="sys-menu-left">
-              <img class="sys-menu-art" src="./assets/landmarks/study-cslab.png" alt="" aria-hidden="true" />
-              <span class="sys-menu-title">Navi 接口</span>
-            </span>
-            <span class="sys-menu-right">
-              <span id="sys-api-dot" class="sys-status-dot" aria-hidden="true"></span>
-              <span id="sys-api-summary" class="sys-menu-sub">未配置</span>
-              <span class="sys-menu-arrow">›</span>
-            </span>
-          </button>
-
-          <label class="sys-menu-item">
-            <span class="sys-menu-left">
-              <img class="sys-menu-art sys-avatar-thumb" src="./assets/navi-avatar.png" alt="" aria-hidden="true" />
-              <span class="sys-menu-title">Navi 头像</span>
-            </span>
-            <span class="sys-menu-right">
-              <span class="sys-menu-sub">更换</span>
-              <span class="sys-menu-arrow">›</span>
-            </span>
-            <input type="file" id="input-navi-avatar" accept="image/*" hidden />
-          </label>
-
-          <button type="button" id="sys-go-sync" class="sys-menu-item">
-            <span class="sys-menu-left">
-              <img class="sys-menu-art" src="./assets/landmarks/transit-rail.png" alt="" aria-hidden="true" />
+              <svg class="sys-menu-ico" viewBox="0 0 256 256" aria-hidden="true"><path fill="currentColor" d="M160,40A88.09,88.09,0,0,0,81.29,88.67,64,64,0,1,0,72,216h88a88,88,0,0,0,0-176Z"/></svg>
               <span class="sys-menu-title">云同步 · MCP</span>
             </span>
             <span class="sys-menu-right">
-              <span id="sys-sync-dot" class="sys-status-dot" aria-hidden="true"></span>
-              <span id="sys-sync-summary" class="sys-menu-sub">未配对</span>
-              <span class="sys-menu-arrow">›</span>
+              <span id="sys-sync-dot" class="sys-diamond" aria-hidden="true"></span>
+              <svg class="sys-menu-chev" viewBox="0 0 256 256" aria-hidden="true"><path fill="currentColor" d="M181.66,133.66l-80,80a8,8,0,0,1-11.32-11.32L164.69,128,90.34,53.66a8,8,0,0,1,11.32-11.32l80,80A8,8,0,0,1,181.66,133.66Z"/></svg>
             </span>
           </button>
 
           <button type="button" id="sys-go-ios" class="sys-menu-item is-hidden">
             <span class="sys-menu-left">
-              <img class="sys-menu-art" src="./assets/landmarks/transit-metro.png" alt="" aria-hidden="true" />
+              <svg class="sys-menu-ico" viewBox="0 0 256 256" aria-hidden="true"><path fill="currentColor" d="M208,32H184V24a8,8,0,0,0-16,0v8H88V24a8,8,0,0,0-16,0v8H48A16,16,0,0,0,32,48V208a16,16,0,0,0,16,16H208a16,16,0,0,0,16-16V48A16,16,0,0,0,208,32ZM48,80V48H72v8a8,8,0,0,0,16,0V48h80v8a8,8,0,0,0,16,0V48h24V80Z"/></svg>
               <span class="sys-menu-title">系统联动</span>
             </span>
             <span class="sys-menu-right">
-              <span id="sys-ios-summary" class="sys-menu-sub">日历 / 提醒</span>
-              <span class="sys-menu-arrow">›</span>
+              <svg class="sys-menu-chev" viewBox="0 0 256 256" aria-hidden="true"><path fill="currentColor" d="M181.66,133.66l-80,80a8,8,0,0,1-11.32-11.32L164.69,128,90.34,53.66a8,8,0,0,1,11.32-11.32l80,80A8,8,0,0,1,181.66,133.66Z"/></svg>
             </span>
           </button>
 
           <button type="button" id="sys-go-backup" class="sys-menu-item">
             <span class="sys-menu-left">
-              <img class="sys-menu-art" src="./assets/landmarks/life-parcel.png" alt="" aria-hidden="true" />
+              <svg class="sys-menu-ico" viewBox="0 0 256 256" aria-hidden="true"><path fill="currentColor" d="M224,144v64a8,8,0,0,1-8,8H40a8,8,0,0,1-8-8V144a8,8,0,0,1,16,0v56H208V144a8,8,0,0,1,16,0Zm-101.66,5.66a8,8,0,0,0,11.32,0l40-40a8,8,0,0,0-11.32-11.32L136,124.69V32a8,8,0,0,0-16,0v92.69L93.66,98.34a8,8,0,0,0-11.32,11.32Z"/></svg>
               <span class="sys-menu-title">数据备份</span>
             </span>
             <span class="sys-menu-right">
-              <span class="sys-menu-sub">导出 / 导入</span>
-              <span class="sys-menu-arrow">›</span>
+              <svg class="sys-menu-chev" viewBox="0 0 256 256" aria-hidden="true"><path fill="currentColor" d="M181.66,133.66l-80,80a8,8,0,0,1-11.32-11.32L164.69,128,90.34,53.66a8,8,0,0,1,11.32-11.32l80,80A8,8,0,0,1,181.66,133.66Z"/></svg>
             </span>
           </button>
+
+          <button type="button" id="btn-sns-lab-toggle" class="sys-menu-item" role="switch" aria-checked="false">
+            <span class="sys-menu-left">
+              <svg class="sys-menu-ico" viewBox="0 0 256 256" aria-hidden="true"><path fill="currentColor" d="M128,24A104,104,0,0,0,36.18,176.88L24.83,210.93a16,16,0,0,0,20.24,20.24l34.05-11.35A104,104,0,1,0,128,24Z"/></svg>
+              <span class="sys-menu-title">SNS 实验室</span>
+            </span>
+            <span class="p5-sw-hit" aria-hidden="true">
+              <span id="sns-lab-switch" class="p5-sw"><span class="p5-sw-knob"></span></span>
+            </span>
+          </button>
+
+          <div id="sns-labs-sub" class="sys-labs-sub is-hidden">
+            <button type="button" id="sys-go-api" class="sys-menu-item sys-sub-item">
+              <span class="sys-menu-left">
+                <span class="sys-menu-title">AI 接口</span>
+              </span>
+              <span class="sys-menu-right">
+                <span id="sys-api-dot" class="sys-diamond" aria-hidden="true"></span>
+                <svg class="sys-menu-chev" viewBox="0 0 256 256" aria-hidden="true"><path fill="currentColor" d="M181.66,133.66l-80,80a8,8,0,0,1-11.32-11.32L164.69,128,90.34,53.66a8,8,0,0,1,11.32-11.32l80,80A8,8,0,0,1,181.66,133.66Z"/></svg>
+              </span>
+            </button>
+
+            <label class="sys-menu-item sys-sub-item">
+              <span class="sys-menu-left">
+                <span class="sys-menu-title">Navi 头像</span>
+              </span>
+              <span class="sys-menu-right">
+                <img class="sys-avatar-mini sys-avatar-thumb" src="./assets/navi-avatar.png" alt="" aria-hidden="true" />
+                <svg class="sys-menu-chev" viewBox="0 0 256 256" aria-hidden="true"><path fill="currentColor" d="M181.66,133.66l-80,80a8,8,0,0,1-11.32-11.32L164.69,128,90.34,53.66a8,8,0,0,1,11.32-11.32l80,80A8,8,0,0,1,181.66,133.66Z"/></svg>
+              </span>
+              <input type="file" id="input-navi-avatar" accept="image/*" hidden />
+            </label>
+          </div>
         </nav>
-        <div class="sys-version-foot">P5 Phone · v1.5.0</div>
       </div>
 
       <!-- LEVEL 2A: NAVI API PROFILES LIST -->
@@ -753,7 +765,7 @@
         </svg>
         <span>地图</span>
       </button>
-      <button type="button" class="nav-item" data-view="sns">
+      <button type="button" id="nav-item-sns" class="nav-item is-hidden" data-view="sns">
         <svg class="nav-icon" viewBox="0 0 256 256" aria-hidden="true">
           <path fill="currentColor" d="M128,24A104,104,0,0,0,36.18,176.88L24.83,210.93a16,16,0,0,0,20.24,20.24l34.05-11.35A104,104,0,1,0,128,24ZM84,140a12,12,0,1,1,12-12A12,12,0,0,1,84,140Zm44,0a12,12,0,1,1,12-12A12,12,0,0,1,128,140Zm44,0a12,12,0,1,1,12-12A12,12,0,0,1,172,140Z"/>
         </svg>
