@@ -304,13 +304,14 @@ let isSnsLabEnabled = (() => {
 let dailyMissionCache = (() => {
   try {
     const parsed = JSON.parse(localStorage.getItem(DAILY_MISSION_CACHE_KEY) || "null");
-    if (parsed && typeof parsed === "object" && /^\d{4}-\d{2}-\d{2}$/.test(String(parsed.dateKey || "")) && parsed.main) {
+    if (parsed && typeof parsed === "object" && (parsed.main || parsed.sub)) {
       return parsed;
     }
   } catch {}
   return null;
 })();
 let dailyMissionSyncInFlight = false;
+let hasSyncedStateOnce = false;
 
 const FALLBACK_SNS_SKILLS = [
   { name: "grill", description: "分轮追问计划、决定或想法，先把关键未知暴露出来", scope: "project" },
@@ -1035,38 +1036,8 @@ function renderToday() {
     if (rulerEl) rulerEl.classList.add("is-hidden");
   }
 
-  // Hand-brushed P5 mission banner (Futaba daily mission first, fallback to local arc + next step)
-  const missionMainEl = document.getElementById("mission-main-text");
-  const missionSubEl = document.getElementById("mission-sub-text");
-  if (missionMainEl && missionSubEl) {
-    const futabaMission = dailyMissionCache && dailyMissionCache.dateKey === viewingDateKey && dailyMissionCache.main
-      ? dailyMissionCache
-      : null;
-
-    if (futabaMission) {
-      missionMainEl.textContent = futabaMission.main;
-      missionSubEl.textContent = futabaMission.sub || "挑一件小事推进，然后安心放松";
-    } else {
-      const activeCourses = getQuests().filter((q) => q.status !== "archived" && q.kind === "course");
-      const firstCourse = activeCourses[0];
-      const currentSlotItems = highlightSlotId ? getSlotItems(viewingDateKey, highlightSlotId) : [];
-      const nextUndone = currentSlotItems.find((it) => !it.done);
-
-      if (primaryPalace && computeDaysDiff(viewingDateKey, primaryPalace.targetDate) >= 0) {
-        missionMainEl.textContent = `备战 · ${primaryPalace.title}`;
-      } else {
-        missionMainEl.textContent = "认真地度过学生生活";
-      }
-
-      if (nextUndone) {
-        missionSubEl.textContent = nextUndone.text;
-      } else if (firstCourse) {
-        missionSubEl.textContent = `推进 ${firstCourse.title}（${computeQuestPct(firstCourse)}%）`;
-      } else {
-        missionSubEl.textContent = "挑一件小事推进，然后安心放松";
-      }
-    }
-  }
+  // Hand-brushed P5 mission banner (cloud MCP slow-main + fast-TTL-sub first, graceful local fallback)
+  updateTodayMissionBanner(viewingDateKey, primaryPalace, highlightSlotId);
 
   const stream = document.getElementById("slots-stream");
   stream.innerHTML = "";
@@ -4449,6 +4420,8 @@ function canUseT3Bridge() {
 }
 
 async function syncDailyMissionFromBridge() {
+  // Cloud MCP daily_mission is authoritative once received; bridge is only a legacy fallback
+  if (dailyMissionCache?._origin === "cloud") return false;
   if (dailyMissionSyncInFlight || !canUseT3Bridge() || !aiClient?.getT3DailyMission) return false;
   dailyMissionSyncInFlight = true;
   try {
@@ -4457,16 +4430,108 @@ async function syncDailyMissionFromBridge() {
     if (m && /^\d{4}-\d{2}-\d{2}$/.test(String(m.dateKey || "")) && m.main) {
       const prevSig = dailyMissionCache ? `${dailyMissionCache.dateKey}|${dailyMissionCache.main}|${dailyMissionCache.sub}` : "";
       const nextSig = `${m.dateKey}|${m.main}|${m.sub || ""}`;
-      dailyMissionCache = m;
-      try { localStorage.setItem(DAILY_MISSION_CACHE_KEY, JSON.stringify(m)); } catch {}
+      dailyMissionCache = { ...m, _origin: "bridge" };
+      try { localStorage.setItem(DAILY_MISSION_CACHE_KEY, JSON.stringify(dailyMissionCache)); } catch {}
       if (prevSig !== nextSig && currentView === "today") {
-        renderToday();
+        updateTodayMissionBanner();
       }
       return true;
     }
     return false;
   } finally {
     dailyMissionSyncInFlight = false;
+  }
+}
+
+function resolveDailyMissionForDate(dateKey) {
+  const m = dailyMissionCache;
+  if (!m || typeof m !== "object") return { main: "", sub: "" };
+  const main = typeof m.main === "string" ? m.main.trim() : "";
+  let sub = "";
+  const rawSub = typeof m.sub === "string" ? m.sub.trim() : "";
+  if (rawSub) {
+    if (m.pin) {
+      sub = rawSub;
+    } else if (m.dateKey) {
+      if (m.dateKey === dateKey) sub = rawSub;
+    } else if (m.subUpdatedAt > 0) {
+      const ttlMs = (Number(m.ttlHours) || 48) * 3600000;
+      if (Date.now() - Number(m.subUpdatedAt) <= ttlMs) sub = rawSub;
+    } else {
+      sub = rawSub;
+    }
+  }
+  return { main, sub };
+}
+
+function updateTodayMissionBanner(dateKey = viewingDateKey, primaryPalaceArg = undefined, highlightSlotIdArg = undefined) {
+  const missionMainEl = document.getElementById("mission-main-text");
+  const missionSubEl = document.getElementById("mission-sub-text");
+  if (!missionMainEl || !missionSubEl) return;
+
+  const bjNow = getBeijingNow();
+  const isToday = dateKey === bjNow.dateKey;
+  const primaryPalace = primaryPalaceArg !== undefined ? primaryPalaceArg : getPrimaryPalace(dateKey);
+  const highlightSlotId = highlightSlotIdArg !== undefined
+    ? highlightSlotIdArg
+    : (isToday && scheduleData ? (scheduleData.slots?.[getSlotIndexByHour(bjNow.hour)]?.id || null) : null);
+
+  const remote = resolveDailyMissionForDate(dateKey);
+
+  // Line 1 (slow variable): cloud/MCP steady arc first, else local palace / student life fallback
+  let nextMain = remote.main;
+  if (!nextMain) {
+    if (primaryPalace && computeDaysDiff(dateKey, primaryPalace.targetDate) >= 0) {
+      nextMain = `备战 · ${primaryPalace.title}`;
+    } else {
+      nextMain = "认真地度过学生生活";
+    }
+  }
+
+  // Line 2 (fast variable with dateKey/TTL expiry): cloud/MCP focus first, else local live fallback
+  let nextSub = remote.sub;
+  if (!nextSub) {
+    const activeCourses = getQuests().filter((q) => q.status !== "archived" && q.kind === "course");
+    const firstCourse = activeCourses[0];
+    const currentSlotItems = highlightSlotId ? getSlotItems(dateKey, highlightSlotId) : [];
+    const nextUndone = currentSlotItems.find((it) => !it.done);
+
+    if (nextUndone) {
+      nextSub = nextUndone.text;
+    } else if (firstCourse) {
+      nextSub = `推进 ${firstCourse.title}（${computeQuestPct(firstCourse)}%）`;
+    } else {
+      nextSub = "挑一件小事推进，然后安心放松";
+    }
+  }
+
+  if (missionMainEl.textContent !== nextMain) missionMainEl.textContent = nextMain;
+  if (missionSubEl.textContent !== nextSub) missionSubEl.textContent = nextSub;
+}
+
+function applyCloudDailyMission(mission) {
+  if (!mission || typeof mission !== "object") return;
+  const next = {
+    main: typeof mission.main === "string" ? mission.main : "",
+    sub: typeof mission.sub === "string" ? mission.sub : "",
+    dateKey: typeof mission.dateKey === "string" ? mission.dateKey : "",
+    pin: Boolean(mission.pin),
+    ttlHours: Number(mission.ttlHours) || 48,
+    source: typeof mission.source === "string" ? mission.source : "",
+    updatedAt: Number(mission.updatedAt || 0),
+    subUpdatedAt: Number(mission.subUpdatedAt || 0),
+    version: Number(mission.version || 0),
+    _origin: "cloud"
+  };
+  const prevSig = dailyMissionCache
+    ? `${dailyMissionCache._origin}|${dailyMissionCache.version}|${dailyMissionCache.main}|${dailyMissionCache.sub}|${dailyMissionCache.dateKey}|${dailyMissionCache.pin}`
+    : "";
+  const nextSig = `${next._origin}|${next.version}|${next.main}|${next.sub}|${next.dateKey}|${next.pin}`;
+  if (prevSig === nextSig) return;
+  dailyMissionCache = next;
+  try { localStorage.setItem(DAILY_MISSION_CACHE_KEY, JSON.stringify(next)); } catch {}
+  if (currentView === "today") {
+    updateTodayMissionBanner();
   }
 }
 
@@ -6426,6 +6491,7 @@ function triggerNaviPhaseReview(focusTitle = "") {
    NAVIGATION, CLOCK SYNC & EVENTS
    ========================================================================== */
 function switchView(viewName) {
+  const prevView = currentView;
   currentView = viewName;
   if (viewName !== "sns") {
     stopT3RunPolling();
@@ -6440,7 +6506,16 @@ function switchView(viewName) {
   appEl?.classList.toggle("is-sns", viewName === "sns");
   appEl?.classList.toggle("is-map", viewName === "map");
   document.querySelectorAll(".view").forEach((el) => {
-    el.classList.toggle("is-active", el.id === `view-${viewName}`);
+    const active = el.id === `view-${viewName}`;
+    el.classList.toggle("is-active", active);
+    if (active && prevView && prevView !== viewName && viewName !== "map") {
+      el.classList.remove("is-entering");
+      void el.offsetWidth;
+      el.classList.add("is-entering");
+      setTimeout(() => el.classList.remove("is-entering"), 220);
+    } else if (!active) {
+      el.classList.remove("is-entering");
+    }
   });
   const navTarget = viewName === "quest" ? "status"
     : viewName === "palace" ? "today"
@@ -6449,7 +6524,18 @@ function switchView(viewName) {
   document.querySelectorAll(".nav-item").forEach((btn) => {
     btn.classList.toggle("is-active", btn.dataset.view === navTarget);
   });
-  renderAll();
+  renderActiveView();
+}
+
+function renderActiveView({ scrollSnsToBottom = true } = {}) {
+  if (!scheduleData || !locationsData || !questsData) return;
+  if (currentView === "today") renderToday();
+  else if (currentView === "palace") renderPalaceView();
+  else if (currentView === "map") renderMap();
+  else if (currentView === "sns") renderSns(scrollSnsToBottom);
+  else if (currentView === "status") renderStatus();
+  else if (currentView === "quest") renderQuestDetail();
+  else if (currentView === "settings") renderSettings();
 }
 
 function renderAll() {
@@ -6461,6 +6547,164 @@ function renderAll() {
   if (currentView === "status") renderStatus();
   if (currentView === "quest") renderQuestDetail();
   if (currentView === "settings") renderSettings();
+}
+
+function stepViewingDay(deltaDays) {
+  haptic("selection");
+  viewingDateKey = shiftDateKey(viewingDateKey, deltaDays);
+  showPastSlots = false;
+  inlineAddingSlotId = null;
+  if (isNativeIOS() && nativeCalendarStatus === "authorized") fetchCalendarDay(viewingDateKey);
+  if (isNativeIOS() && nativeRemindersStatus === "authorized") fetchReminders(viewingDateKey);
+  renderToday();
+  const stream = document.getElementById("slots-stream");
+  if (stream) {
+    const cls = deltaDays > 0 ? "is-day-next" : "is-day-prev";
+    stream.classList.remove("is-day-next", "is-day-prev");
+    void stream.offsetWidth;
+    stream.classList.add(cls);
+    setTimeout(() => stream.classList.remove(cls), 230);
+  }
+}
+
+function attachSheetSwipeDismiss(sheetEl, onDismiss, { scrollSelector = null } = {}) {
+  if (!sheetEl) return;
+  let activeId = null;
+  let startX = 0;
+  let startY = 0;
+  let lastY = 0;
+  let lastTime = 0;
+  let velY = 0;
+  let dragging = false;
+
+  const reset = () => {
+    activeId = null;
+    dragging = false;
+    sheetEl.classList.remove("is-dragging");
+    sheetEl.style.transform = "";
+  };
+
+  sheetEl.addEventListener("pointerdown", (ev) => {
+    if (!sheetEl.classList.contains("is-open")) return;
+    if (ev.button && ev.button !== 0) return;
+    if (ev.target?.closest?.("input, textarea, select, button")) return;
+    const scroller = scrollSelector ? sheetEl.querySelector(scrollSelector) : sheetEl;
+    if (scroller && scroller.scrollTop > 2) return;
+    activeId = ev.pointerId;
+    startX = ev.clientX;
+    startY = ev.clientY;
+    lastY = ev.clientY;
+    lastTime = performance.now();
+    velY = 0;
+    dragging = false;
+  });
+
+  sheetEl.addEventListener("pointermove", (ev) => {
+    if (activeId === null || ev.pointerId !== activeId) return;
+    const dx = ev.clientX - startX;
+    const dy = ev.clientY - startY;
+    if (!dragging) {
+      if (Math.hypot(dx, dy) < 9) return;
+      if (dy <= 0 || Math.abs(dx) > dy * 0.9) {
+        activeId = null;
+        return;
+      }
+      dragging = true;
+      sheetEl.classList.add("is-dragging");
+      haptic("prepare");
+    }
+    const now = performance.now();
+    const dt = Math.max(1, now - lastTime);
+    velY = velY * 0.4 + ((ev.clientY - lastY) / dt) * 0.6;
+    lastY = ev.clientY;
+    lastTime = now;
+
+    const offset = dy >= 0 ? dy : (dy / (1 + Math.abs(dy) / 40)) * 0.25;
+    sheetEl.style.transform = `translate3d(0, ${Math.round(offset)}px, 0)`;
+  });
+
+  const finish = (ev) => {
+    if (activeId === null || ev.pointerId !== activeId) return;
+    const dy = ev.clientY - startY;
+    const shouldDismiss = dragging && (dy > 84 || (dy > 28 && velY > 0.46));
+    reset();
+    if (shouldDismiss) {
+      haptic("light");
+      onDismiss();
+    }
+  };
+
+  sheetEl.addEventListener("pointerup", finish);
+  sheetEl.addEventListener("pointercancel", reset);
+}
+
+function attachEdgeSwipeBack(viewEl, onBack) {
+  if (!viewEl) return;
+  let touchId = null;
+  let startX = 0;
+  let startY = 0;
+  let startTime = 0;
+
+  viewEl.addEventListener("touchstart", (ev) => {
+    if (!viewEl.classList.contains("is-active") || ev.touches.length !== 1) return;
+    const t = ev.touches[0];
+    if (t.clientX > 28) return;
+    touchId = t.identifier;
+    startX = t.clientX;
+    startY = t.clientY;
+    startTime = performance.now();
+    haptic("prepare");
+  }, { passive: true });
+
+  viewEl.addEventListener("touchend", (ev) => {
+    if (touchId === null) return;
+    const t = [...ev.changedTouches].find((x) => x.identifier === touchId);
+    touchId = null;
+    if (!t) return;
+    const dx = t.clientX - startX;
+    const dy = Math.abs(t.clientY - startY);
+    const dt = Math.max(1, performance.now() - startTime);
+    if (dx > 62 && dy < 72 && (dx > 88 || dx / dt > 0.35)) {
+      haptic("light");
+      onBack();
+    }
+  }, { passive: true });
+
+  viewEl.addEventListener("touchcancel", () => { touchId = null; }, { passive: true });
+}
+
+function attachTodayHorizontalSwipe(todayEl) {
+  if (!todayEl) return;
+  let touchId = null;
+  let startX = 0;
+  let startY = 0;
+  let startTime = 0;
+
+  todayEl.addEventListener("touchstart", (ev) => {
+    if (!todayEl.classList.contains("is-active") || ev.touches.length !== 1) return;
+    if (ev.target?.closest?.("input, textarea, select")) return;
+    const t = ev.touches[0];
+    if (t.clientX <= 24) return;
+    touchId = t.identifier;
+    startX = t.clientX;
+    startY = t.clientY;
+    startTime = performance.now();
+  }, { passive: true });
+
+  todayEl.addEventListener("touchend", (ev) => {
+    if (touchId === null) return;
+    const t = [...ev.changedTouches].find((x) => x.identifier === touchId);
+    touchId = null;
+    if (!t) return;
+    const dx = t.clientX - startX;
+    const dy = Math.abs(t.clientY - startY);
+    const dt = Math.max(1, performance.now() - startTime);
+    if (Math.abs(dx) > 64 && Math.abs(dx) > dy * 1.55 && dt < 650) {
+      stepViewingDay(dx < 0 ? 1 : -1);
+    }
+  }, { passive: true });
+
+  todayEl.addEventListener("touchcancel", () => { touchId = null; }, { passive: true });
 }
 
 function checkBeijingClockTick() {
@@ -6485,23 +6729,47 @@ function bindEvents() {
     });
   });
 
-  document.getElementById("btn-prev-day").addEventListener("click", () => {
-    haptic("selection");
-    viewingDateKey = shiftDateKey(viewingDateKey, -1);
-    showPastSlots = false;
-    inlineAddingSlotId = null;
-    if (isNativeIOS() && nativeCalendarStatus === "authorized") fetchCalendarDay(viewingDateKey);
-    if (isNativeIOS() && nativeRemindersStatus === "authorized") fetchReminders(viewingDateKey);
-    renderToday();
+  document.getElementById("btn-prev-day").addEventListener("click", () => stepViewingDay(-1));
+  document.getElementById("btn-next-day").addEventListener("click", () => stepViewingDay(1));
+
+  // Global passive Taptic Engine pre-warmer on pointerdown so tactile feedback fires with zero latency
+  let lastHapticPrepareAt = 0;
+  document.addEventListener("pointerdown", (ev) => {
+    if (!isNativeIOS()) return;
+    if (!ev.target?.closest?.("button, a, .course-tile, .quest-row, .slot-item, .sys-menu-item")) return;
+    const now = performance.now();
+    if (now - lastHapticPrepareAt > 250) {
+      lastHapticPrepareAt = now;
+      haptic("prepare");
+    }
+  }, { passive: true });
+
+  // P3R tactile gestures: thumb sheet drag-to-dismiss, Today swipe day-flip, and edge-swipe back
+  attachTodayHorizontalSwipe(document.getElementById("view-today"));
+  attachSheetSwipeDismiss(document.getElementById("location-sheet"), () => {
+    selectedLocationId = null;
+    selectedActivityId = null;
+    isAddingLocationOpt = false;
+    isManagingLocationOpts = false;
+    isPickingSheetIcon = false;
+    deleteLocationArmed = false;
+    renderMap();
   });
-  document.getElementById("btn-next-day").addEventListener("click", () => {
-    haptic("selection");
-    viewingDateKey = shiftDateKey(viewingDateKey, 1);
-    showPastSlots = false;
-    inlineAddingSlotId = null;
-    if (isNativeIOS() && nativeCalendarStatus === "authorized") fetchCalendarDay(viewingDateKey);
-    if (isNativeIOS() && nativeRemindersStatus === "authorized") fetchReminders(viewingDateKey);
-    renderToday();
+  attachSheetSwipeDismiss(document.getElementById("unlock-sheet"), cancelUnlockLocationMode);
+  attachSheetSwipeDismiss(document.getElementById("sns-sidechat-sheet"), closeSnsSideChat, {
+    scrollSelector: "#sns-sidechat-messages"
+  });
+  attachSheetSwipeDismiss(document.getElementById("sns-contact-modal"), closeSnsOverlays, {
+    scrollSelector: ".sns-modal-body"
+  });
+  attachEdgeSwipeBack(document.getElementById("view-settings"), () => {
+    document.getElementById("btn-settings-back")?.click();
+  });
+  attachEdgeSwipeBack(document.getElementById("view-quest"), () => {
+    document.getElementById("btn-quest-back")?.click();
+  });
+  attachEdgeSwipeBack(document.getElementById("view-palace"), () => {
+    document.getElementById("btn-palace-back")?.click();
   });
   document.getElementById("btn-reset-day").addEventListener("click", () => {
     haptic("selection");
@@ -7647,7 +7915,7 @@ function applyInboxMessages(inbox) {
   return acked;
 }
 
-function applySyncedServerState(serverState, serverVersion) {
+function applySyncedServerState(serverState, serverVersion, { skipRender = false } = {}) {
   if (!serverState || typeof serverState !== "object") return;
   appState = {
     ...structuredClone(DEFAULT_STATE),
@@ -7665,9 +7933,24 @@ function applySyncedServerState(serverState, serverVersion) {
   syncMeta.dirty = false;
   syncMeta.lastSyncAt = Date.now();
   hasExistingLocalState = true;
+  hasSyncedStateOnce = true;
   persistSyncMeta();
   saveState({ fromSync: true });
-  renderAll();
+  if (skipRender) return;
+
+  // Render only the active view cleanly and preserve scroll position so background sync never causes flicker/jumps
+  const activeViewEl = document.getElementById(`view-${currentView}`);
+  const prevScrollTop = activeViewEl ? activeViewEl.scrollTop : 0;
+  if (currentView === "today") renderToday();
+  else if (currentView === "palace") renderPalaceView();
+  else if (currentView === "map") renderMap();
+  else if (currentView === "sns") renderSns(false);
+  else if (currentView === "status") renderStatus();
+  else if (currentView === "quest") renderQuestDetail();
+  else if (currentView === "settings") renderSettings();
+  if (activeViewEl && currentView !== "sns") {
+    activeViewEl.scrollTop = prevScrollTop;
+  }
 }
 
 async function syncWithCloud({ force = false, showFeedback = false } = {}) {
@@ -7742,13 +8025,24 @@ async function syncWithCloud({ force = false, showFeedback = false } = {}) {
     if (reqSeq !== syncReqSeq) return;
     if (res?.ok) {
       pendingAckInboxIds = [];
+      if (res.dailyMission) {
+        applyCloudDailyMission(res.dailyMission);
+      }
       if (localEditSeq !== sentEditSeq) {
         // User edited locally while sync was in-flight; keep local changes dirty and re-sync to merge
         syncMeta.lastSyncAt = Date.now();
         persistSyncMeta();
         scheduleCloudSync(350);
       } else if (res.state) {
-        applySyncedServerState(res.state, res.version);
+        const nextVer = Number(res.version) || 0;
+        const versionUnchanged = hasSyncedStateOnce && !effectiveDirty && nextVer === syncMeta.version;
+        if (versionUnchanged) {
+          syncMeta.lastSyncAt = Date.now();
+          persistSyncMeta();
+        } else {
+          // If client just pushed its own state cleanly (mode === "pushed"), local DOM is already up to date
+          applySyncedServerState(res.state, nextVer, { skipRender: res.mode === "pushed" && hasSyncedStateOnce });
+        }
       } else {
         syncMeta.dirty = false;
         syncMeta.lastSyncAt = Date.now();

@@ -6,6 +6,8 @@
  * - Interactive tap-to-place unlock pin & P5 slam-in unlock animation
  */
 
+import { haptic } from "./native-bridge.js";
+
 const SVG_NS = "http://www.w3.org/2000/svg";
 export const WORLD_MIN_X = -260;
 export const WORLD_MIN_Y = -380;
@@ -40,8 +42,139 @@ const camera = {
   initialized: false,
   lastSelectedId: null,
   viewportW: 402,
-  viewportH: 812
+  viewportH: 812,
+  rafId: 0
 };
+
+let mounted = null;
+
+function stopCameraMotion() {
+  if (camera.rafId) {
+    cancelAnimationFrame(camera.rafId);
+    camera.rafId = 0;
+  }
+}
+
+function getCameraBounds(vw, vh, bottomInset = 0, topInset = 0) {
+  const scaledW = WORLD_W * MAP_SCALE;
+  const scaledH = WORLD_H * MAP_SCALE;
+  return {
+    minX: Math.min(0, vw - scaledW),
+    maxX: 0,
+    minY: Math.min(topInset, (vh - bottomInset) - scaledH),
+    maxY: topInset
+  };
+}
+
+function rubberBandAxis(v, min, max) {
+  if (v < min) {
+    const d = min - v;
+    return min - (d / (1 + d / 68)) * 0.48;
+  }
+  if (v > max) {
+    const d = v - max;
+    return max + (d / (1 + d / 68)) * 0.48;
+  }
+  return v;
+}
+
+function rubberBandCamera(x, y, vw, vh, bottomInset = 0, topInset = 0) {
+  const b = getCameraBounds(vw, vh, bottomInset, topInset);
+  return {
+    x: rubberBandAxis(x, b.minX, b.maxX),
+    y: rubberBandAxis(y, b.minY, b.maxY)
+  };
+}
+
+function animateCameraTo(stage, targetX, targetY, durationMs = 310) {
+  stopCameraMotion();
+  const startX = camera.x;
+  const startY = camera.y;
+  const dx = targetX - startX;
+  const dy = targetY - startY;
+  if (Math.hypot(dx, dy) < 0.6) {
+    camera.x = targetX;
+    camera.y = targetY;
+    applyStageTransform(stage, camera.x, camera.y);
+    return;
+  }
+  const t0 = performance.now();
+  const tick = (now) => {
+    const rawT = Math.min(1, (now - t0) / durationMs);
+    // P3R fluid breath deceleration (snappy launch, velvety settle)
+    const ease = 1 - Math.pow(1 - rawT, 3.6);
+    camera.x = startX + dx * ease;
+    camera.y = startY + dy * ease;
+    applyStageTransform(stage, camera.x, camera.y);
+    if (rawT < 1) {
+      camera.rafId = requestAnimationFrame(tick);
+    } else {
+      camera.rafId = 0;
+    }
+  };
+  camera.rafId = requestAnimationFrame(tick);
+}
+
+function startCameraInertia(stage, vx0, vy0, getViewport) {
+  stopCameraMotion();
+  let vx = clamp(vx0, -2.6, 2.6);
+  let vy = clamp(vy0, -2.6, 2.6);
+  let lastT = performance.now();
+  let hitEdgeHaptic = false;
+
+  const tick = (now) => {
+    const dt = Math.min(34, Math.max(4, now - lastT));
+    lastT = now;
+    const { vw, vh, bottomInset, topInset } = getViewport();
+    const b = getCameraBounds(vw, vh, bottomInset, topInset);
+
+    camera.x += vx * dt;
+    camera.y += vy * dt;
+
+    // Frame-rate-independent exponential friction (identical feel on 60Hz & 120Hz ProMotion)
+    const decay = Math.pow(0.935, dt / 16.67);
+    vx *= decay;
+    vy *= decay;
+
+    // Extra damping when overshooting bounds
+    const overX = camera.x < b.minX ? b.minX - camera.x : (camera.x > b.maxX ? camera.x - b.maxX : 0);
+    const overY = camera.y < b.minY ? b.minY - camera.y : (camera.y > b.maxY ? camera.y - b.maxY : 0);
+    if (overX > 0) {
+      vx *= Math.pow(0.65, dt / 16.67);
+      camera.x = clamp(camera.x, b.minX - 38, b.maxX + 38);
+    }
+    if (overY > 0) {
+      vy *= Math.pow(0.65, dt / 16.67);
+      camera.y = clamp(camera.y, b.minY - 38, b.maxY + 38);
+    }
+    if ((overX > 6 || overY > 6) && !hitEdgeHaptic) {
+      hitEdgeHaptic = true;
+      haptic("light");
+    }
+
+    applyStageTransform(stage, camera.x, camera.y);
+
+    if (Math.hypot(vx, vy) < 0.032) {
+      camera.rafId = 0;
+      const settled = clampCamera(camera.x, camera.y, vw, vh, bottomInset, topInset);
+      if (Math.hypot(settled.x - camera.x, settled.y - camera.y) > 0.6) {
+        animateCameraTo(stage, settled.x, settled.y, 260);
+      }
+      return;
+    }
+    camera.rafId = requestAnimationFrame(tick);
+  };
+  camera.rafId = requestAnimationFrame(tick);
+}
+
+function buildTopologySignature(locations, placingCoords) {
+  const unlockedSig = locations
+    .filter((l) => l.unlocked)
+    .map((l) => `${l.id}:${l.name}:${l.coords.x},${l.coords.y}:${l.landmark || ""}:${l.labelSide || ""}:${l.parentId || ""}`)
+    .join("|");
+  const placeSig = placingCoords ? `${placingCoords.x},${placingCoords.y}` : "";
+  return `${unlockedSig}#${placeSig}`;
+}
 
 function el(tag, attrs = {}, children = []) {
   const node = document.createElementNS(SVG_NS, tag);
@@ -160,14 +293,13 @@ export function resetMapCamera(container) {
   const vw = container.clientWidth || camera.viewportW || 402;
   const vh = container.clientHeight || camera.viewportH || 812;
   const target = computeDefaultCamera(vw, vh);
-  camera.x = target.x;
-  camera.y = target.y;
   camera.initialized = true;
   const stage = container.querySelector(".p5-map-stage");
   if (stage) {
-    stage.classList.add("is-animating");
-    applyStageTransform(stage, camera.x, camera.y);
-    setTimeout(() => stage.classList.remove("is-animating"), 320);
+    animateCameraTo(stage, target.x, target.y, 320);
+  } else {
+    camera.x = target.x;
+    camera.y = target.y;
   }
 }
 
@@ -181,8 +313,6 @@ export function renderMapSvg(container, {
   onClear,
   onPickCoords
 }) {
-  container.innerHTML = "";
-
   const vw = container.clientWidth || 402;
   const vh = container.clientHeight || 812;
   camera.viewportW = vw;
@@ -198,6 +328,8 @@ export function renderMapSvg(container, {
   const bottomInset = placingCoords ? 380 : (selectedId ? 240 : 0);
   const topInset = placingCoords ? 64 : 0;
 
+  let targetX = camera.x;
+  let targetY = camera.y;
   let shouldAnimateFocus = false;
   const focusTargetId = justUnlockedId || selectedId;
   if (focusTargetId && (focusTargetId !== camera.lastSelectedId || justUnlockedId)) {
@@ -213,16 +345,53 @@ export function renderMapSvg(container, {
         bottomInset,
         topInset
       );
-      camera.x = target.x;
-      camera.y = target.y;
+      targetX = target.x;
+      targetY = target.y;
       shouldAnimateFocus = true;
     }
   }
   camera.lastSelectedId = focusTargetId || null;
 
-  const clamped = clampCamera(camera.x, camera.y, vw, vh, bottomInset, topInset);
-  camera.x = clamped.x;
-  camera.y = clamped.y;
+  const clampedTarget = clampCamera(targetX, targetY, vw, vh, bottomInset, topInset);
+  const topologySig = buildTopologySignature(locations, placingCoords);
+
+  // FAST PATH: keep persistent SVG stage alive across selections so camera glides smoothly with zero rebuild flash
+  if (
+    mounted
+    && mounted.container === container
+    && mounted.stage.isConnected
+    && mounted.topologySig === topologySig
+    && !justUnlockedId
+    && !placingCoords
+  ) {
+    mounted.bottomInset = bottomInset;
+    mounted.topInset = topInset;
+    mounted.callbacks = { onSelect, onClear, onPickCoords };
+    mounted.svg.classList.toggle("has-selection", Boolean(selectedId));
+    for (const [id, nodeEl] of mounted.nodeEls.entries()) {
+      const isSel = id === selectedId;
+      nodeEl.classList.toggle("is-selected", isSel);
+      nodeEl.classList.remove("is-pressed");
+      const sticker = nodeEl.querySelector(".map-landmark-sticker");
+      sticker?.classList.toggle("is-selected", isSel);
+      const dot = nodeEl.querySelector(".map-node-dot");
+      if (dot) dot.setAttribute("fill", isSel ? "#FFE600" : "#E60012");
+      if (isSel) mounted.svg.appendChild(nodeEl);
+    }
+    if (shouldAnimateFocus || Math.hypot(clampedTarget.x - camera.x, clampedTarget.y - camera.y) > 0.6) {
+      animateCameraTo(mounted.stage, clampedTarget.x, clampedTarget.y, 310);
+    }
+    return;
+  }
+
+  stopCameraMotion();
+  container.innerHTML = "";
+  const prevX = camera.x;
+  const prevY = camera.y;
+  if (!shouldAnimateFocus) {
+    camera.x = clampedTarget.x;
+    camera.y = clampedTarget.y;
+  }
 
   const stage = document.createElement("div");
   stage.className = "p5-map-stage";
@@ -469,6 +638,7 @@ export function renderMapSvg(container, {
   }
 
   let dragged = false;
+  const nodeEls = new Map();
 
   const buildLocationNode = (loc) => {
     const { x, y } = loc.coords;
@@ -516,6 +686,7 @@ export function renderMapSvg(container, {
       fill: "#0B0B0F"
     }));
     nodeGroup.appendChild(el("circle", {
+      class: "map-node-dot",
       cx: x,
       cy: y,
       r: 2.8,
@@ -547,18 +718,28 @@ export function renderMapSvg(container, {
       "text-anchor": "middle"
     }, [loc.name]));
 
+    nodeGroup.addEventListener("pointerdown", () => {
+      if (placingCoords) return;
+      nodeGroup.classList.add("is-pressed");
+      haptic("prepare");
+    });
+    nodeGroup.addEventListener("pointerup", () => nodeGroup.classList.remove("is-pressed"));
+    nodeGroup.addEventListener("pointercancel", () => nodeGroup.classList.remove("is-pressed"));
+    nodeGroup.addEventListener("pointerleave", () => nodeGroup.classList.remove("is-pressed"));
     nodeGroup.addEventListener("click", (ev) => {
       ev.stopPropagation();
+      nodeGroup.classList.remove("is-pressed");
       if (dragged) return;
       if (placingCoords) return;
-      onSelect(loc.id);
+      mounted?.callbacks?.onSelect?.(loc.id);
     });
     nodeGroup.addEventListener("keydown", (ev) => {
       if (ev.key === "Enter" || ev.key === " ") {
         ev.preventDefault();
-        if (!placingCoords) onSelect(loc.id);
+        if (!placingCoords) mounted?.callbacks?.onSelect?.(loc.id);
       }
     });
+    nodeEls.set(loc.id, nodeGroup);
     return nodeGroup;
   };
 
@@ -615,27 +796,59 @@ export function renderMapSvg(container, {
   stage.appendChild(svg);
   container.appendChild(stage);
 
+  mounted = {
+    container,
+    stage,
+    svg,
+    bgGroup,
+    topologySig,
+    nodeEls,
+    bottomInset,
+    topInset,
+    placingCoords,
+    callbacks: { onSelect, onClear, onPickCoords }
+  };
+
   if (shouldAnimateFocus) {
-    stage.classList.add("is-animating");
-    setTimeout(() => stage.classList.remove("is-animating"), 320);
+    camera.x = prevX;
+    camera.y = prevY;
+    applyStageTransform(stage, camera.x, camera.y);
+    animateCameraTo(stage, clampedTarget.x, clampedTarget.y, 320);
   }
 
-  // Smooth single-finger pointer drag / pan (with tap-vs-drag threshold)
+  // Smooth single-finger pointer drag / pan with rAF inertial coasting & soft rubber-band bounds
   let pointerId = null;
   let startClientX = 0;
   let startClientY = 0;
   let startCamX = 0;
   let startCamY = 0;
+  let lastClientX = 0;
+  let lastClientY = 0;
+  let lastMoveTime = 0;
+  let velX = 0;
+  let velY = 0;
+
+  const getViewport = () => ({
+    vw: container.clientWidth || vw,
+    vh: container.clientHeight || vh,
+    bottomInset: mounted?.bottomInset ?? bottomInset,
+    topInset: mounted?.topInset ?? topInset
+  });
 
   const onPointerDown = (ev) => {
     if (ev.button && ev.button !== 0) return;
+    stopCameraMotion();
     pointerId = ev.pointerId;
     dragged = false;
     startClientX = ev.clientX;
     startClientY = ev.clientY;
+    lastClientX = ev.clientX;
+    lastClientY = ev.clientY;
+    lastMoveTime = performance.now();
     startCamX = camera.x;
     startCamY = camera.y;
-    stage.classList.remove("is-animating");
+    velX = 0;
+    velY = 0;
   };
 
   const onPointerMove = (ev) => {
@@ -644,10 +857,23 @@ export function renderMapSvg(container, {
     const dy = ev.clientY - startClientY;
     if (!dragged && Math.hypot(dx, dy) > 7) {
       dragged = true;
+      for (const n of nodeEls.values()) n.classList.remove("is-pressed");
       container.setPointerCapture?.(pointerId);
     }
     if (!dragged) return;
-    const next = clampCamera(startCamX + dx, startCamY + dy, container.clientWidth || vw, container.clientHeight || vh, bottomInset, topInset);
+
+    const now = performance.now();
+    const dt = Math.max(1, now - lastMoveTime);
+    const instVx = (ev.clientX - lastClientX) / dt;
+    const instVy = (ev.clientY - lastClientY) / dt;
+    velX = velX * 0.45 + instVx * 0.55;
+    velY = velY * 0.45 + instVy * 0.55;
+    lastClientX = ev.clientX;
+    lastClientY = ev.clientY;
+    lastMoveTime = now;
+
+    const vp = getViewport();
+    const next = rubberBandCamera(startCamX + dx, startCamY + dy, vp.vw, vp.vh, vp.bottomInset, vp.topInset);
     camera.x = next.x;
     camera.y = next.y;
     applyStageTransform(stage, camera.x, camera.y);
@@ -655,11 +881,26 @@ export function renderMapSvg(container, {
 
   const onPointerUp = (ev) => {
     if (pointerId === null || ev.pointerId !== pointerId) return;
-    if (dragged) {
+    const wasDragged = dragged;
+    if (wasDragged) {
       container.releasePointerCapture?.(pointerId);
       setTimeout(() => { dragged = false; }, 40);
     }
     pointerId = null;
+
+    if (!wasDragged) return;
+    const vp = getViewport();
+    const clamped = clampCamera(camera.x, camera.y, vp.vw, vp.vh, vp.bottomInset, vp.topInset);
+    const outOfBounds = Math.hypot(clamped.x - camera.x, clamped.y - camera.y) > 0.6;
+    const staleDrag = performance.now() - lastMoveTime > 90;
+    const speed = staleDrag ? 0 : Math.hypot(velX, velY);
+
+    if (outOfBounds) {
+      haptic("light");
+      animateCameraTo(stage, clamped.x, clamped.y, 260);
+    } else if (speed > 0.08) {
+      startCameraInertia(stage, velX, velY, getViewport);
+    }
   };
 
   container.onpointerdown = onPointerDown;
@@ -669,17 +910,17 @@ export function renderMapSvg(container, {
 
   svg.addEventListener("click", (ev) => {
     if (dragged) return;
-    if (placingCoords && typeof onPickCoords === "function") {
+    if (placingCoords && typeof mounted?.callbacks?.onPickCoords === "function") {
       const rect = container.getBoundingClientRect();
       const sx = ev.clientX - rect.left;
       const sy = ev.clientY - rect.top;
       const wx = clamp(Math.round((sx - camera.x) / MAP_SCALE + WORLD_MIN_X), WORLD_MIN_X + 85, WORLD_MAX_X - 85);
       const wy = clamp(Math.round((sy - camera.y) / MAP_SCALE + WORLD_MIN_Y), WORLD_MIN_Y + 95, WORLD_MAX_Y - 95);
-      onPickCoords({ x: wx, y: wy });
+      mounted.callbacks.onPickCoords({ x: wx, y: wy });
       return;
     }
     if (ev.target === bgGroup || bgGroup.contains(ev.target)) {
-      onClear();
+      mounted?.callbacks?.onClear?.();
     }
   });
 }
