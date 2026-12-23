@@ -45,6 +45,8 @@ test("SQLite MCP full toolset, direct writes, calendar/reminders sync, merge, an
 
   const toolNames = (await client.listTools()).tools.map((x) => x.name).sort();
   assert.ok(toolNames.includes("get_navi_context"));
+  assert.ok(toolNames.includes("get_daily_mission"));
+  assert.ok(toolNames.includes("set_daily_mission"));
   assert.ok(toolNames.includes("upsert_palace"));
   assert.ok(toolNames.includes("create_reminder"));
   assert.ok(toolNames.includes("step_quest_subtask"));
@@ -107,6 +109,29 @@ test("SQLite MCP full toolset, direct writes, calendar/reminders sync, merge, an
 
   const locAct = await call("add_location_activity", { locationId: "dorm", name: "读论文 30 分钟", stat: "study", points: 2 });
   assert.equal(locAct.data.ok, true);
+
+  // 5b. Daily ink-brush mission (slow main + fast sub + expiry + sync delivery)
+  const mSet = await call("set_daily_mission", {
+    main: "阴 4° 厚外套",
+    sub: "21:30 交智学中南",
+    source: "smoke"
+  });
+  assert.equal(mSet.isError, false);
+  assert.equal(mSet.data.mission.main, "阴 4° 厚外套");
+  assert.equal(mSet.data.mission.sub, "21:30 交智学中南");
+  assert.equal(mSet.data.mission.subExpired, false);
+  const todayCheck = await call("get_today");
+  assert.equal(todayCheck.data.dailyMission.main, "阴 4° 厚外套");
+
+  // Past-date sub expires while slow main stays intact
+  await call("set_daily_mission", { sub: "昨天旧焦点", dateKey: "2020-01-01" });
+  const expiredCheck = await call("get_daily_mission");
+  assert.equal(expiredCheck.data.main, "阴 4° 厚外套");
+  assert.equal(expiredCheck.data.sub, "");
+  assert.equal(expiredCheck.data.subExpired, true);
+
+  // Restore today's sub for E2E verification
+  await call("set_daily_mission", { sub: "今晚收尾 Cache 实验", source: "smoke" });
 
   // 6. iOS Calendar (Google Calendar) + Apple Reminders sync & command queue
   const syncPost = async (body) => {
@@ -231,6 +256,11 @@ test("SQLite MCP full toolset, direct writes, calendar/reminders sync, merge, an
     await page.goto(base + "/navi.html#today");
     await synced;
     await page.getByText("Cache 实验已验收").waitFor();
+    await page.getByText("阴 4° 厚外套").waitFor();
+    await page.getByText("今晚收尾 Cache 实验").waitFor();
+    await page.click('.nav-item[data-view="status"]');
+    await page.click("#btn-open-settings");
+    await page.click("#btn-sns-lab-toggle");
     await page.click('.nav-item[data-view="sns"]');
     await page.getByText(/今晚轻松一点/).waitFor();
     assert.deepEqual(errors, []);

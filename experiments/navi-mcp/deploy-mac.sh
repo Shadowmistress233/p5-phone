@@ -116,7 +116,7 @@ git cat-file -e "$revision:experiments/navi-mcp/activate.sh"
 stage=$("${remote[@]}" "cd $target && umask 077 && mkdir -p releases && mktemp -d releases/release.XXXXXXXX")
 [[ "$stage" =~ ^releases/release\.[A-Za-z0-9]+$ ]] || exit 3
 
-git archive "$revision" -- assets data/{schedule,quests,locations,landmarks-catalog}.json \
+git archive "$revision" -- assets data/{schedule,quests,locations,landmarks-catalog,avatars-catalog}.json \
   index.html styles.css app.js map-svg.js native-bridge.js sns-ai.js icon.svg icon-512.png \
   manifest.webmanifest apple-touch-icon.png experiments/navi-mcp | \
   "${remote[@]}" "cd $target/$stage && tar -xf -"

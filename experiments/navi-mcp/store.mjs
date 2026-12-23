@@ -354,6 +354,97 @@ export function createStore({ dbPath = ":memory:", rootDir, legacyQueueFile } = 
     getKv,
     setKv,
 
+    getDailyMission() {
+      const row = getKv("daily_mission");
+      const val = row?.value && typeof row.value === "object" ? row.value : {};
+      return {
+        main: typeof val.main === "string" ? val.main : "",
+        sub: typeof val.sub === "string" ? val.sub : "",
+        dateKey: typeof val.dateKey === "string" ? val.dateKey : "",
+        pin: Boolean(val.pin),
+        ttlHours: Math.max(1, Math.min(168, Math.round(Number(val.ttlHours) || 48))),
+        source: typeof val.source === "string" ? val.source : "",
+        updatedAt: Number(val.updatedAt || row?.updatedAt || 0),
+        subUpdatedAt: Number(val.subUpdatedAt || 0),
+        version: Number(row?.version || 0)
+      };
+    },
+
+    setDailyMission(patch = {}) {
+      return withTransaction(() => {
+        const cur = this.getDailyMission();
+        const now = Date.now();
+        const nextVersion = cur.version + 1;
+
+        if (patch.clear) {
+          const cleared = {
+            main: "",
+            sub: "",
+            dateKey: "",
+            pin: false,
+            ttlHours: 48,
+            source: typeof patch.source === "string" ? patch.source.trim().slice(0, 40) : (cur.source || "mcp"),
+            updatedAt: now,
+            subUpdatedAt: 0
+          };
+          setKv("daily_mission", cleared, nextVersion);
+          return { ...cleared, version: nextVersion };
+        }
+
+        const next = {
+          main: cur.main,
+          sub: cur.sub,
+          dateKey: cur.dateKey,
+          pin: cur.pin,
+          ttlHours: cur.ttlHours,
+          source: typeof patch.source === "string" && patch.source.trim()
+            ? patch.source.trim().slice(0, 40)
+            : (cur.source || "mcp"),
+          updatedAt: now,
+          subUpdatedAt: cur.subUpdatedAt
+        };
+
+        if (patch.clearMain) {
+          next.main = "";
+        } else if (typeof patch.main === "string") {
+          next.main = patch.main.trim().slice(0, 40);
+        }
+
+        if (patch.ttlHours !== undefined && patch.ttlHours !== null) {
+          next.ttlHours = Math.max(1, Math.min(168, Math.round(Number(patch.ttlHours) || 48)));
+        }
+
+        if (patch.clearSub) {
+          next.sub = "";
+          next.dateKey = "";
+          next.pin = false;
+          next.subUpdatedAt = 0;
+        } else if (typeof patch.sub === "string") {
+          const cleanSub = patch.sub.trim().slice(0, 60);
+          next.sub = cleanSub;
+          if (cleanSub) {
+            next.subUpdatedAt = now;
+            if (typeof patch.dateKey === "string") {
+              next.dateKey = patch.dateKey.trim();
+            } else if (patch.dateKey === null) {
+              next.dateKey = "";
+            }
+            next.pin = patch.pin !== undefined ? Boolean(patch.pin) : false;
+          } else {
+            next.dateKey = "";
+            next.pin = false;
+            next.subUpdatedAt = 0;
+          }
+        } else {
+          if (typeof patch.dateKey === "string") next.dateKey = patch.dateKey.trim();
+          if (patch.pin !== undefined) next.pin = Boolean(patch.pin);
+        }
+
+        setKv("daily_mission", next, nextVersion);
+        return { ...next, version: nextVersion };
+      });
+    },
+
     getAppState() {
       return ensureAppStateRow();
     },
@@ -642,6 +733,7 @@ export function createStore({ dbPath = ":memory:", rootDir, legacyQueueFile } = 
       return {
         ok: true,
         ...stateResult,
+        dailyMission: this.getDailyMission(),
         inbox: this.listInboxMessages(20),
         reminderCommands: this.getPendingReminderCommands()
       };

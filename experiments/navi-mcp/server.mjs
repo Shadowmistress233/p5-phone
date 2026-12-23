@@ -24,7 +24,9 @@ import {
   clearPalace,
   manageMemory,
   listLocations,
-  addLocationActivity
+  addLocationActivity,
+  getDailyMission,
+  setDailyMission
 } from "./domain.mjs";
 
 const root = fileURLToPath(new URL("../../", import.meta.url));
@@ -108,11 +110,33 @@ export function start(token, port = 8787, remote) {
         date: day.date,
         weekday: day.weekday,
         calendarSource: day.calendarSource,
+        dailyMission: getDailyMission(store),
         schedule: day.summaryText,
         slots: day.slots,
         version: sched.version
       });
     });
+
+    server.registerTool("get_daily_mission", {
+      description: "Read the Today view's two-line ink-brush mission banner (main = steady arc/theme line <=13 chars; sub = daily focus line <=18 chars with auto-expiry fallback).",
+      inputSchema: {},
+      annotations: { readOnlyHint: true }
+    }, async () => okResult(getDailyMission(store)));
+
+    server.registerTool("set_daily_mission", {
+      description: "Update or clear the Today view's two-line ink-brush mission banner synced to iPhone. Line 1 (main, <=13 chars) is a steady theme that persists until changed; Line 2 (sub, <=18 chars) is a daily focus that defaults to today's Beijing dateKey and automatically falls back to local schedule/course progress when expired (unless pin=true).",
+      inputSchema: {
+        main: z.string().trim().max(40).optional().describe("Top ink-brush line (steady theme/weather, ideal <=13 Chinese chars)"),
+        sub: z.string().trim().max(60).optional().describe("Bottom ink-brush line (today's priority/reminder, ideal <=18 Chinese chars)"),
+        dateKey: dateKeySchema.optional().describe("Beijing YYYY-MM-DD when sub applies (defaults to today when sub is set)"),
+        pin: z.boolean().optional().describe("Set true to keep sub pinned across days without date expiry"),
+        ttlHours: z.number().int().min(1).max(168).optional().describe("Optional TTL in hours (default 48)"),
+        source: z.string().trim().max(40).optional().describe("Author/source label, e.g. futaba, claude, cron"),
+        clear: z.boolean().optional().describe("Clear both main and sub lines back to local auto-fallback"),
+        clearMain: z.boolean().optional().describe("Clear only the top main line"),
+        clearSub: z.boolean().optional().describe("Clear only the bottom sub line")
+      }
+    }, async (args) => okResult(setDailyMission(store, args)));
 
     server.registerTool("get_schedule", {
       description: "Read schedule (Apple/Google Calendar events or weekly template) and custom slot tasks for a Beijing date or multi-day range (1-14 days).",
@@ -446,7 +470,7 @@ export function start(token, port = 8787, remote) {
   for (const name of [
     "app.js", "styles.css", "map-svg.js", "sns-ai.js", "native-bridge.js",
     "icon.svg", "manifest.webmanifest", "apple-touch-icon.png", "icon-512.png",
-    "data/schedule.json", "data/quests.json", "data/locations.json", "data/landmarks-catalog.json"
+    "data/schedule.json", "data/quests.json", "data/locations.json", "data/landmarks-catalog.json", "data/avatars-catalog.json"
   ]) {
     app.get("/" + name, (_, res) => res.sendFile(name, { root }));
   }

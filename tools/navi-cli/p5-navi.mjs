@@ -26,6 +26,7 @@ function usage() {
     "  tools [name]                 List compact tool index, or show inputSchema for one tool",
     "  context                      Call get_navi_context (full snapshot)",
     "  today                        Call get_today (Beijing date + schedule + slots)",
+    "  mission [flags]              Read or set Today ink-brush mission (--main/--sub/--date/--pin/--clear)",
     "  schedule [YYYY-MM-DD] [days] Call get_schedule (1-14 days)",
     "  quests [--all]               Call list_quests (include archived with --all)",
     "  palaces                      Call list_palaces (exam/DDL countdowns)",
@@ -195,6 +196,28 @@ async function main() {
     case "today":
       toolName = "get_today";
       break;
+    case "mission": {
+      if (rest.length === 0) {
+        toolName = "get_daily_mission";
+      } else {
+        toolName = "set_daily_mission";
+        toolArgs = { source: "cli" };
+        for (let i = 0; i < rest.length; i++) {
+          const a = rest[i];
+          if (a === "--main" && rest[i + 1] !== undefined) toolArgs.main = rest[++i];
+          else if (a === "--sub" && rest[i + 1] !== undefined) toolArgs.sub = rest[++i];
+          else if (a === "--date" && rest[i + 1] !== undefined) toolArgs.dateKey = rest[++i];
+          else if (a === "--ttl" && rest[i + 1] !== undefined) toolArgs.ttlHours = Number(rest[++i]);
+          else if (a === "--source" && rest[i + 1] !== undefined) toolArgs.source = rest[++i];
+          else if (a === "--pin") toolArgs.pin = true;
+          else if (a === "--clear") toolArgs.clear = true;
+          else if (a === "--clear-main") toolArgs.clearMain = true;
+          else if (a === "--clear-sub") toolArgs.clearSub = true;
+          else throw new Error(`Unknown mission flag: ${a}`);
+        }
+      }
+      break;
+    }
     case "schedule": {
       toolName = "get_schedule";
       if (rest[0]) {

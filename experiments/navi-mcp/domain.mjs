@@ -291,6 +291,7 @@ export function getContextSnapshot(store) {
       remainingSlots
     },
     version,
+    dailyMission: getDailyMission(store),
     todaySchedule,
     courses: activeQuests.filter((q) => q.kind === "course"),
     goals: activeQuests.filter((q) => q.kind !== "course"),
@@ -771,4 +772,61 @@ export function addLocationActivity(store, { locationId, name, stat = "", points
 
   if (res.abort) return { error: res.error };
   return { ok: true, locationId, activity: created, version: res.version };
+}
+
+export function getDailyMission(store, now = new Date()) {
+  const bjNow = getBeijingNow(now);
+  const raw = store.getDailyMission();
+  let subActive = false;
+  let subExpired = false;
+
+  if (raw.sub) {
+    if (raw.pin) {
+      subActive = true;
+    } else if (raw.dateKey) {
+      if (raw.dateKey === bjNow.dateKey) {
+        subActive = true;
+      } else if (raw.dateKey < bjNow.dateKey) {
+        subExpired = true;
+      }
+    } else if (raw.subUpdatedAt > 0) {
+      const ttlMs = (raw.ttlHours || 48) * 3600000;
+      if (now.getTime() - raw.subUpdatedAt <= ttlMs) {
+        subActive = true;
+      } else {
+        subExpired = true;
+      }
+    } else {
+      subActive = true;
+    }
+  }
+
+  return {
+    date: bjNow.dateKey,
+    main: raw.main || "",
+    sub: subActive ? raw.sub : "",
+    rawSub: raw.sub || "",
+    subExpired,
+    dateKey: raw.dateKey || "",
+    pin: Boolean(raw.pin),
+    ttlHours: raw.ttlHours || 48,
+    source: raw.source || "",
+    updatedAt: raw.updatedAt || 0,
+    subUpdatedAt: raw.subUpdatedAt || 0,
+    version: raw.version || 0
+  };
+}
+
+export function setDailyMission(store, args = {}) {
+  const bjNow = getBeijingNow();
+  const patch = { ...args };
+  if (typeof patch.sub === "string" && patch.sub.trim() && patch.dateKey === undefined && !patch.pin) {
+    patch.dateKey = bjNow.dateKey;
+  }
+  const saved = store.setDailyMission(patch);
+  return {
+    ok: true,
+    mission: getDailyMission(store),
+    raw: saved
+  };
 }
